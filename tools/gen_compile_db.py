@@ -16,18 +16,43 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def pkg_config_flags(pkg):
+def _run(cmd):
     try:
-        out = subprocess.run(["pkg-config", "--cflags", pkg],
-                             capture_output=True, text=True, check=True).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
-        sys.exit(f"错误: pkg-config 找不到 {pkg}（Ubuntu: sudo apt install qt6-base-dev）")
-    return shlex.split(out)
+        return None
+
+
+def qt_cflags():
+    """Qt6 头文件参数：优先 pkg-config，没有就退回 qtpaths6 / qmake6。
+
+    Debian 的 qt6-base-dev 依赖 qmake6/qtpaths6，却不依赖 pkg-config；
+    只试 pkg-config 会把“Qt 已装好”误报成“找不到 Qt6Widgets”。
+    """
+    out = _run(["pkg-config", "--cflags", "Qt6Widgets"])
+    if out is not None:
+        return shlex.split(out)
+
+    hdr = None
+    for tool, args in (("qtpaths6", ["--query", "QT_INSTALL_HEADERS"]),
+                       ("qmake6", ["-query", "QT_INSTALL_HEADERS"])):
+        out = _run([tool, *args])
+        if out and out.strip():
+            hdr = out.strip()
+            break
+    if hdr is None:
+        sys.exit("错误: 找不到 Qt6 开发包（Fedora: sudo dnf install qt6-qtbase-devel / "
+                 "openSUSE: sudo zypper install qt6-qtbase-devel / "
+                 "Debian: sudo apt install qt6-base-dev）")
+    return [
+        f"-I{hdr}/QtWidgets", f"-I{hdr}/QtGui", f"-I{hdr}/QtCore", f"-I{hdr}",
+        "-DQT_WIDGETS_LIB", "-DQT_GUI_LIB", "-DQT_CORE_LIB",
+    ]
 
 
 def main():
     cxx = os.environ.get("CXX", "clang++")
-    qt = pkg_config_flags("Qt6Widgets")
+    qt = qt_cflags()
     common = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Iinclude"]
 
     entries = [

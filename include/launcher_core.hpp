@@ -444,7 +444,10 @@ inline std::string detectSystemLanguage() {
     std::string raw;
     for (const char* v : vars) {
         const std::string val = fsx::env(v);
-        if (val.empty() || val == "C" || val == "POSIX") continue;
+        if (val.empty()) continue;
+        // C/POSIX 是明确选择：更高优先级的变量已经把 locale 定死，
+        // 不能继续降级去看 LANGUAGE（gettext 在 C locale 下同样忽略它）
+        if (val == "C" || val == "POSIX") return "en_us";
         raw = val;
         break;
     }

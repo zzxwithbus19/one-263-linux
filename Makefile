@@ -49,11 +49,29 @@ CORE_TEST     := $(BUILD)/core-test
 DOWNLOAD_TEST := $(BUILD)/downloader-test
 HEADERS       := $(wildcard include/*.hpp)
 
-QT6_CFLAGS := $(shell pkg-config --cflags Qt6Widgets 2>/dev/null)
-QT6_LIBS   := $(shell pkg-config --libs Qt6Widgets 2>/dev/null)
+# Qt6 参数优先走 pkg-config；没有 pkg-config 时退回 Qt 自带的 qtpaths6 / qmake6
+# （Debian 的 qt6-base-dev 依赖 qmake6/qtpaths6，却不依赖 pkg-config，
+#   只查 pkg-config 会把“Qt 装好了”误报成“未找到 Qt6 开发包”）
+PKG_CONFIG ?= pkg-config
+ifeq ($(shell command -v $(PKG_CONFIG) 2>/dev/null),)
+  QT6_HDR    := $(shell qtpaths6 --query QT_INSTALL_HEADERS 2>/dev/null)
+  QT6_LIBDIR := $(shell qtpaths6 --query QT_INSTALL_LIBS 2>/dev/null)
+  ifeq ($(QT6_HDR),)
+    QT6_HDR    := $(shell qmake6 -query QT_INSTALL_HEADERS 2>/dev/null)
+    QT6_LIBDIR := $(shell qmake6 -query QT_INSTALL_LIBS 2>/dev/null)
+  endif
+  ifneq ($(QT6_HDR),)
+    QT6_CFLAGS := -I$(QT6_HDR)/QtWidgets -I$(QT6_HDR)/QtGui -I$(QT6_HDR)/QtCore \
+                  -I$(QT6_HDR) -DQT_WIDGETS_LIB -DQT_GUI_LIB -DQT_CORE_LIB
+    QT6_LIBS   := -L$(QT6_LIBDIR) -lQt6Widgets -lQt6Gui -lQt6Core
+  endif
+else
+  QT6_CFLAGS := $(shell $(PKG_CONFIG) --cflags Qt6Widgets 2>/dev/null)
+  QT6_LIBS   := $(shell $(PKG_CONFIG) --libs Qt6Widgets 2>/dev/null)
+endif
 
 ifeq ($(QT6_LIBS),)
-$(warning 未找到 Qt6 开发包；Fedora: sudo dnf install qt6-qtbase-devel / openSUSE: sudo zypper install qt6-qtbase-devel)
+$(warning 未找到 Qt6 开发包；Fedora: sudo dnf install qt6-qtbase-devel / openSUSE: sudo zypper install qt6-qtbase-devel / Debian: sudo apt install qt6-base-dev)
 endif
 
 .PHONY: all check qt rpm arch deb compile-db info clean help
