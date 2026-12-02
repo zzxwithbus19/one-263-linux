@@ -2,7 +2,7 @@
 
 > 许可：AGPL-3.0-or-later（ [LICENSE](LICENSE)）
 
-Wayland 原生运行。
+Wayland 原生
 
 ```
 mc263-qt                 ← 唯一可执行文件（约 1.2 MB）
@@ -17,24 +17,12 @@ minecraft/               ← 游戏目录（首次运行自动建，可在设置
 
 ## 1. 安装
 
-支持**Arch Linux、Debian/Ubuntu 和 Fedora**。
-AUR 上没有，Copr倒是有一个仓库
+支持**Arch Linux(gcc16.2.1+)、Debian-testing(forkxy14)/Ubuntu26.xx(gcc15.2.1+) 和 Fedora44/45(gcc16.2.1+)**。
 
 ### 1.1 快捷安装
 
 ```zsh
 curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh
-```
-
-或
-
-```zsh
-install.sh --pacman       # 只装 Arch 的 .pkg.tar.zst（sudo pacman -U）
-install.sh --rpm          # 只装 rpm
-install.sh --deb          # 只装 Debian/Ubuntu 的 .deb（sudo apt install ./x.deb）
-install.sh --elf          # 只装独立 ELF，不碰包管理器
-install.sh --tag pre非生产  # 装指定 tag（pre-release 也支持）
-install.sh --uninstall    # 卸载（pacman / deb / rpm / ELF 都会处理）
 ```
 
 ### 1.2 免安装 ELF（约1M）
@@ -43,7 +31,6 @@ install.sh --uninstall    # 卸载（pacman / deb / rpm / ELF 都会处理）
 
 ```zsh
 sudo pacman -S --needed qt6-base qt6-wayland  //for example
-./mc263-qt-26.3-x86_64
 ```
 
 > 有Qt6的其它发行版也能这么跑；为了包管理方便，请使用对应发行版的完整打包哦
