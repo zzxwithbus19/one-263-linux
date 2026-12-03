@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Headless;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 
 namespace Mc263.Shot;
@@ -21,6 +22,7 @@ internal static class Program
         // 这里不能再叠 UsePlatformDetect —— 窗口平台只能选一个。
         AppBuilder.Configure<App>()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .UseSkia()
             .SetupWithoutStarting();
 
         var window = new MainWindow();
@@ -34,7 +36,7 @@ internal static class Program
             return 1;
         }
 
-        frame.Save(export);
+        frame.Save(export, PngBitmapEncoderOptions.Default);
         Console.WriteLine($"已导出 {export}（{frame.PixelSize.Width}x{frame.PixelSize.Height}）");
         return 0;
     }

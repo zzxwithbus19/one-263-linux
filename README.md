@@ -102,7 +102,7 @@ dotnet run                     # 打开窗口
 dotnet run -- --export 1.png   # 离屏渲染成 PNG
 ```
 
-需要 .NET 10 SDK（`dotnet --list-sdks` 能查到即可，Fedora 用 `sudo dnf install dotnet-sdk-10.0`）。
+需要 .NET 11 SDK（`dotnet --list-sdks` 能查到即可，Fedora 用 `sudo dnf install dotnet-sdk-11.0`）。
 这份代码只在 `fedora` 与 `Mac-os` 分支上，`main` 不带。
 
 ---

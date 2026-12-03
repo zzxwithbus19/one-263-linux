@@ -2,17 +2,16 @@
   <!--
     mc263 的 C# 界面草图（Avalonia）。
 
-    定位：不是启动器的替代品，而是拿来出图的 —— 用 C# + Avalonia 把主窗口画一遍，
-    既能在桌面上真跑一个窗口，也能 --export 导出一张 PNG 当截图用。
+    定位：不是启动器的替代品，而是拿来出图的：用 C# 把主窗口画一遍，
+    既能在桌面上真跑一个窗口，也能离屏导出一张 PNG 当截图用。
     只在 fedora / Mac-os 分支提供（macOS 上 dotnet 也能直接跑）。
-
-    dotnet run                    # 打开窗口
-    dotnet run -- --export a.png  # 离屏渲染，导出 PNG
+    用法见同目录 README，或仓库 README 的“C# 界面草图”一节。
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>Mc263.Shot</RootNamespace>
     <AssemblyName>mc263-csgui</AssemblyName>
