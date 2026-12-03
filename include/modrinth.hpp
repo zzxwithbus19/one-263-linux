@@ -166,9 +166,9 @@ inline const File* primaryFile(const Version& v) {
     const std::string index = sort.empty() ? "downloads" : std::string(sort);
     const std::string url = "https://api.modrinth.com/v2/search?limit=20&index=" + index +
                             "&query=" + urlEncode(std::string(query)) + "&facets=" + urlEncode(facets);
-    std::string text, err;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return mc263::fail(std::move(err));
-    return parseSearch(text);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    return parseSearch(*text);
 }
 
 [[nodiscard]] inline Result<std::vector<Version>> versions(std::string_view project,
@@ -185,16 +185,16 @@ inline const File* primaryFile(const Version& v) {
     }
     if (!gameVersion.empty())
         url += sep + "game_versions=" + urlEncode("[\"" + std::string(gameVersion) + "\"]");
-    std::string text, err;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return mc263::fail(std::move(err));
-    return parseVersions(text);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    return parseVersions(*text);
 }
 
 [[nodiscard]] inline Result<Project> project(std::string_view idOrSlug, const fs::path& cacheDir) {
     const std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(std::string(idOrSlug));
-    std::string text, err;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return mc263::fail(std::move(err));
-    auto jr = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
     if (!jr) return mc263::fail(jr.error());
     Project out;
     out.id = jstr(*jr, "id");
@@ -211,9 +211,9 @@ inline const File* primaryFile(const Version& v) {
     if (sha1.empty()) return mc263::fail("SHA1 为空");
     const std::string url =
         "https://api.modrinth.com/v2/version_file/" + std::string(sha1) + "?algorithm=sha1";
-    std::string text, err;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return mc263::fail(std::move(err));
-    auto jr = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
     if (!jr) return mc263::fail(jr.error());
     Version out = parseVersionObject(*jr);
     if (out.id.empty()) return mc263::fail("这个文件不在 Modrinth 上（或版本已被删除）");
@@ -222,9 +222,9 @@ inline const File* primaryFile(const Version& v) {
 
 [[nodiscard]] inline Result<Version> versionById(std::string_view versionId, const fs::path& cacheDir) {
     const std::string url = "https://api.modrinth.com/v2/version/" + urlEncode(std::string(versionId));
-    std::string text, err;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return mc263::fail(std::move(err));
-    auto jr = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
     if (!jr) return mc263::fail(jr.error());
     Version out = parseVersionObject(*jr);
     if (out.id.empty()) return mc263::fail("版本不存在");

@@ -727,6 +727,41 @@ broken = "not-a-color"
         check(!bad.openFile(root / "zip" / "broken.zip").has_value(), "ZIP：坏包返回错误");
     }
 
+    // 19) P5：SHA1（已知向量 / hex 幂等 / 分块等价 / sha1Matches 语义）
+    {
+        static_assert(!std::is_copy_constructible_v<mc263::dl::Sha1>,
+                      "Sha1 是流式状态，必须禁止拷贝");
+        const std::string abc = "abc";
+        const auto* abcp = reinterpret_cast<const std::uint8_t*>(abc.data());
+        mc263::dl::Sha1 s;
+        s.update(std::span<const std::uint8_t>(abcp, abc.size()));
+        const std::string h1 = s.hex();
+        check(h1 == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA1：\"abc\" 已知向量");
+        check(s.hex() == h1, "SHA1：hex() 连调两次结果相同（旧版破坏状态）");
+
+        mc263::dl::Sha1 s2;
+        for (std::size_t i = 0; i < abc.size(); ++i)
+            s2.update(std::span<const std::uint8_t>(abcp + i, 1));
+        check(s2.hex() == h1, "SHA1：逐字节 update 与一次性等价");
+
+        const fs::path shaFile = root / "sha" / "abc.bin";
+        fs::create_directories(shaFile.parent_path(), ec);
+        { std::ofstream o(shaFile, std::ios::binary); o << abc; }
+        auto ofRes = mc263::dl::Sha1::ofFile(shaFile);
+        check(ofRes && *ofRes == h1, "SHA1：ofFile 与内存摘要一致");
+
+        auto okMatch = mc263::dl::sha1Matches(shaFile, h1);
+        check(okMatch && *okMatch, "SHA1：sha1Matches 命中");
+        auto upper = mc263::dl::sha1Matches(shaFile, "A9993E364706816ABA3E25717850C26C9CD0D89D");
+        check(upper && *upper, "SHA1：sha1Matches 大小写不敏感");
+        auto missMatch = mc263::dl::sha1Matches(shaFile, std::string(40, '0'));
+        check(missMatch && !*missMatch, "SHA1：sha1Matches 不匹配返回 false");
+        auto emptyExp = mc263::dl::sha1Matches(shaFile, "");
+        check(emptyExp && *emptyExp, "SHA1：空期望值退化为存在性检查");
+        auto noFile = mc263::dl::sha1Matches(root / "sha" / "nope.bin", "");
+        check(noFile && !*noFile, "SHA1：文件不存在时存在性检查为 false");
+    }
+
     std::cout << "core: " << passed << " 项通过\n";
     return 0;
 }

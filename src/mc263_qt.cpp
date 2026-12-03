@@ -715,7 +715,7 @@ protected:
         collectUiToConfig();
         if (auto r = cfg_.save(layout_.configFile); !r)
             statusBar()->showMessage("配置保存失败：" + QString::fromStdString(r.error()), 8000);
-        if (downloadCancel_) downloadCancel_->store(true);
+        downloadStop_.request_stop();
         if (launchProc_ && launchProc_->state() != QProcess::NotRunning) launchProc_->terminate();
         QMainWindow::closeEvent(ev);
     }
@@ -1161,11 +1161,9 @@ private:
         v->addWidget(downloadLog_, 1);
         connect(downloadBtn_, &QPushButton::clicked, this, &LauncherWindow::startDownload);
         connect(cancelBtn_, &QPushButton::clicked, this, [this] {
-            if (downloadCancel_) {
-                downloadCancel_->store(true);
-                downloadLabel_->setText("正在取消...");
-                cancelBtn_->setEnabled(false);
-            }
+            downloadStop_.request_stop();   // 取消信号直接进 std::stop_token
+            downloadLabel_->setText("正在取消...");
+            cancelBtn_->setEnabled(false);
         });
         connect(clearCacheBtn_, &QPushButton::clicked, this, &LauncherWindow::clearDownloadCache);
         connect(verifyBtn, &QPushButton::clicked, this, &LauncherWindow::verifyInstalled);
@@ -1747,11 +1745,10 @@ private:
                     if (!name.contains(slugQ, Qt::CaseInsensitive)) continue;
                     const QString key = QString::fromStdString(e.path.string());
                     if (!fileProject.contains(key)) {
-                        std::string ierr;
-                        const std::string sha = mc263::dl::Sha1::ofFile(e.path, ierr);
+                        auto sha = mc263::dl::Sha1::ofFile(e.path);
                         QString pid;
-                        if (ierr.empty()) {
-                            if (auto iv = mc263::modrinth::versionByHash(sha, cache))
+                        if (sha) {
+                            if (auto iv = mc263::modrinth::versionByHash(*sha, cache))
                                 pid = QString::fromStdString(iv->projectId);
                         }
                         fileProject.insert(key, pid);
@@ -2021,9 +2018,10 @@ private:
             std::error_code ec;
             std::filesystem::create_directories(dest, ec);
             mc263::dl::Task task{f->url, dest / f->filename, f->sha1, 0644, f->filename};
-            std::string derr;
-            bool cached = false;
-            const bool ok = mc263::dl::fetchOne(task, "", 180, true, derr, cached);
+            const auto outcome = mc263::dl::fetchOne(task, "", 180, true);
+            const bool ok = outcome.has_value();
+            const bool cached = outcome && outcome->cached;
+            const std::string derr = outcome ? std::string{} : outcome.error().message;
             const QString fileName = QString::fromStdString(f->filename);
             QMetaObject::invokeMethod(qApp, [guard, ok, derr, fileName, cached, title] {
                 if (!guard) return;
@@ -2115,17 +2113,17 @@ private:
             QStringList lines;
             int failed = 0;
             for (const auto& it : items) {
-                std::string err;
-                bool cached = false;
                 mc263::dl::Task t{it.file.url, mods / it.file.filename, it.file.sha1, 0644,
                                   it.file.filename};
-                if (mc263::dl::fetchOne(t, "", 180, true, err, cached)) {
+                const auto outcome = mc263::dl::fetchOne(t, "", 180, true);
+                if (outcome) {
                     lines << QString("  %1%2").arg(QString::fromStdString(it.file.filename),
-                                                   cached ? "（已存在，跳过）" : "");
+                                                   outcome->cached ? "（已存在，跳过）" : "");
                 } else {
                     ++failed;
-                    lines << QString("  %1 失败：%2").arg(QString::fromStdString(it.file.filename),
-                                                          QString::fromStdString(err));
+                    lines << QString("  %1 失败：%2").arg(
+                        QString::fromStdString(it.file.filename),
+                        QString::fromStdString(outcome.error().message));
                 }
             }
             lines += manualNotes;
@@ -2239,10 +2237,9 @@ private:
             for (const auto& e : entries) {
                 if (e.isDir) continue;
                 const QString name = QString::fromStdString(e.name);
-                std::string err;
-                const std::string sha = mc263::dl::Sha1::ofFile(e.path, err);
-                if (!err.empty()) { ++failed; lines << name + "  读文件失败"; continue; }
-                auto curRes = mc263::modrinth::versionByHash(sha, cache);
+                auto sha = mc263::dl::Sha1::ofFile(e.path);
+                if (!sha) { ++failed; lines << name + "  读文件失败"; continue; }
+                auto curRes = mc263::modrinth::versionByHash(*sha, cache);
                 if (!curRes) {
                     ++skipped; lines << name + "  不在 Modrinth 上，跳过"; continue;
                 }
@@ -2257,15 +2254,15 @@ private:
                 const auto* f = mc263::modrinth::primaryFile(list.front());
                 if (!f) { ++skipped; lines << name + "  新版本没有主文件"; continue; }
                 mc263::dl::Task t{f->url, dir / f->filename, f->sha1, 0644, f->filename};
-                bool cached = false;
-                if (mc263::dl::fetchOne(t, "", 180, true, err, cached)) {
+                const auto outcome = mc263::dl::fetchOne(t, "", 180, true);
+                if (outcome) {
                     std::error_code rec;
                     std::filesystem::remove(e.path, rec);
                     ++updated;
                     lines << name + "  → " + QString::fromStdString(f->filename);
                 } else {
                     ++failed;
-                    lines << name + "  下载失败：" + QString::fromStdString(err);
+                    lines << name + "  下载失败：" + QString::fromStdString(outcome.error().message);
                 }
             }
             QMetaObject::invokeMethod(qApp, [guard, lines, updated, skipped, failed] {
@@ -3653,8 +3650,6 @@ private:
     // worker 线程只通过 queued 回调碰 UI；generation 用来丢弃取消后迟到的旧任务事件。
     void startDownloadJob(core::Config job, core::DownloadOptions opt, bool verifyMode) {
         const quint64 gen = ++downloadGeneration_;
-        auto token = std::make_shared<std::atomic_bool>(false);
-        downloadCancel_ = token;
         downloadRunning_ = true;
         downloadBtn_->setEnabled(false);
         cancelBtn_->setEnabled(true);
@@ -3662,7 +3657,8 @@ private:
         downloadLabel_->setText(verifyMode ? "校验中..." : "下载中...");
         const core::Layout l = layout_;
         QPointer<LauncherWindow> guard(this);
-        std::thread([guard, l, job, opt, token, gen, verifyMode] {
+        // 赋值 jthread 会先 join 上一轮（此刻上一轮已结束），不会并发
+        downloadThread_ = std::jthread([guard, l, job, opt, gen, verifyMode](std::stop_token st) {
             struct Throttle {
                 std::chrono::steady_clock::time_point last{};
                 std::string stage;
@@ -3682,8 +3678,7 @@ private:
             };
             core::DownloadResult res;
             try {
-                res = core::downloadAll(l, job, progress, opt,
-                    [token] { return token->load(); });
+                res = core::downloadAll(l, job, progress, opt, st);
             } catch (const std::exception& ex) {
                 res.error = std::string("下载线程异常: ") + ex.what();
             } catch (...) {
@@ -3692,7 +3687,7 @@ private:
             QMetaObject::invokeMethod(qApp, [guard, res, gen, verifyMode] {
                 if (guard) guard->finishDownloadJob(res, verifyMode, gen);
             }, Qt::QueuedConnection);
-        }).detach();
+        });
     }
 
     void applyDownloadProgress(const core::DownloadProgress& p) {
@@ -3724,7 +3719,6 @@ private:
     void finishDownloadJob(const core::DownloadResult& r, bool verifyMode, quint64 gen) {
         if (gen != downloadGeneration_) return;
         downloadRunning_ = false;
-        if (downloadCancel_) downloadCancel_.reset();
         downloadBtn_->setEnabled(true);
         cancelBtn_->setEnabled(false);
         downloadBar_->setRange(0, 1);
@@ -3939,7 +3933,8 @@ private:
     int maxMemoryMb_ = 8192;
     bool downloadRunning_ = false;
     quint64 downloadGeneration_ = 0;
-    std::shared_ptr<std::atomic_bool> downloadCancel_;
+    std::jthread downloadThread_;      // 下载 worker：析构自动 request_stop + join
+    std::stop_source downloadStop_;    // 取消信号源
     QProcess* launchProc_ = nullptr;
     QTabBar* nav_ = nullptr;
     QPointer<QWidget> fadeOverlay_;

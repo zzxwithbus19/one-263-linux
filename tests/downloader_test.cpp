@@ -161,12 +161,15 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    auto cancel = std::make_shared<std::atomic_bool>(false);
+    // 取消令牌：std::stop_source。计时器用局部 jthread 持有，作用域结束 join，
+    // 正好等取消计时器跑完；比 detach + shared_ptr<atomic_bool> 少一层共享状态。
+    std::stop_source cancelSrc;
+    std::jthread canceller;
     if (a.cancelAfterMs > 0) {
-        std::thread([cancel, ms = a.cancelAfterMs] {
+        canceller = std::jthread([&cancelSrc, ms = a.cancelAfterMs](std::stop_token) {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-            cancel->store(true);
-        }).detach();
+            cancelSrc.request_stop();
+        });
     }
 
     mc263::core::DownloadOptions opt;
@@ -179,8 +182,8 @@ int main(int argc, char** argv) {
                   << escape(p.note) << "\"}\n";
         std::cout.flush();
     };
-    const auto result = mc263::core::downloadAll(
-        l, c, progress, opt, [cancel] { return cancel->load(); });
+    const auto result =
+        mc263::core::downloadAll(l, c, progress, opt, cancelSrc.get_token());
 
     if (result.cancelled) {
         std::cout << "{\"stage\":\"cancelled\"}\n";

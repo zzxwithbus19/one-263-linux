@@ -506,9 +506,9 @@ inline std::string loaderBase(const std::string& loader) {
 inline bool loaderVersions(const std::string& loader, const fs::path& cacheDir,
                            std::vector<LoaderVersion>& out, std::string& err) {
     out.clear();
-    std::string text;
-    if (!mc263::dl::fetchText(loaderBase(loader) + "/versions/loader", "", cacheDir, 25, text, err)) return false;
-    auto j = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText(loaderBase(loader) + "/versions/loader", "", cacheDir, 25);
+    if (!text) { err = text.error(); return false; }
+    auto j = mc263::parseJson(*text);
     if (!j) { err = "解析加载器版本失败: " + j.error(); return false; }
     if (!j->isArray()) { err = "加载器版本响应不是数组"; return false; }
     for (const JValue& v : j->array()) {
@@ -551,11 +551,10 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
         return false;
     }
     const std::string base = loaderBase(loader);
-    std::string profText;
-    if (!mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer + "/profile/json",
-                              "", l.configDir / "cache", 30, profText, err))
-        return false;
-    auto profRes = mc263::parseJson(profText);
+    auto profText = mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer +
+                                            "/profile/json", "", l.configDir / "cache", 30);
+    if (!profText) { err = profText.error(); return false; }
+    auto profRes = mc263::parseJson(*profText);
     if (!profRes) { err = "profile json 解析失败: " + profRes.error(); return false; }
     JValue prof = std::move(*profRes);
 
@@ -611,10 +610,9 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
     }
 
     if (note) note("下载加载器依赖 " + std::to_string(tasks.size()) + " 个");
-    std::vector<std::string> failures;
-    mc263::dl::runTasks(tasks, "", 8, 180, true, nullptr, failures);
-    if (!failures.empty()) {
-        err = "有 " + std::to_string(failures.size()) + " 个依赖下载失败，例如 " + failures.front();
+    const auto run = mc263::dl::runTasks(tasks, "", 8, 180, true);
+    if (!run.failures.empty()) {
+        err = "有 " + std::to_string(run.failures.size()) + " 个依赖下载失败，例如 " + run.failures.front();
         return false;
     }
 
@@ -1116,10 +1114,10 @@ inline std::vector<std::string> onlineVersions(const std::string& mirror,
                                                const fs::path& cacheDir,
                                                bool snapshots, size_t limit,
                                                std::string& err) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cacheDir, 30, text, err)) return {};
-    auto jr = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     mirror, cacheDir, 30);
+    if (!text) { err = text.error(); return {}; }
+    auto jr = mc263::parseJson(*text);
     if (!jr) return {};
     std::vector<std::string> out;
     const JValue* vs = jr->find("versions");
@@ -1140,10 +1138,10 @@ inline std::vector<std::string> onlineVersions(const std::string& mirror,
 
 inline std::string latestSnapshot(const std::string& mirror, const fs::path& cacheDir,
                                   std::string& err) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cacheDir, 30, text, err)) return {};
-    auto jr = mc263::parseJson(text);
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     mirror, cacheDir, 30);
+    if (!text) { err = text.error(); return {}; }
+    auto jr = mc263::parseJson(*text);
     if (!jr) return {};
     const JValue* latest = jr->find("latest");
     const JValue* snap = latest ? latest->find("snapshot") : nullptr;
@@ -1152,12 +1150,11 @@ inline std::string latestSnapshot(const std::string& mirror, const fs::path& cac
 
 // 版本/资源清单只下载一次，失败时返回 false 并保留可读错误。
 inline bool fetchManifest(const std::string& mirror, const fs::path& cache, JValue& out,
-                          std::string& err, const mc263::dl::CancelFn& cancelled = {}) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cache, 60, text, err, cancelled))
-        return false;
-    auto jr = mc263::parseJson(text);
+                          std::string& err, std::stop_token stop = {}) {
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     mirror, cache, 60, stop);
+    if (!text) { err = text.error(); return false; }
+    auto jr = mc263::parseJson(*text);
     if (!jr) { err = jr.error(); return false; }
     out = std::move(*jr);
     return true;
@@ -1171,7 +1168,7 @@ inline std::string baseGameVersion(std::string v) {
 inline DownloadResult downloadAll(const Layout& l, const Config& c,
                                   const ProgressFn& onProgress,
                                   const DownloadOptions& opt = {},
-                                  const mc263::dl::CancelFn& cancelled = {}) {
+                                  std::stop_token stop = {}) {
     DownloadResult result;
     if (auto r = l.ensure(); !r) { result.error = r.error(); return result; }
     std::string err;
@@ -1183,7 +1180,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     bool cancelHit = false;
     const size_t jobs = std::max(1, std::min(16, c.jobs));
 
-    auto isCancelled = [&] { return cancelHit || (cancelled && cancelled()); };
+    auto isCancelled = [&] { return cancelHit || stop.stop_requested(); };
     auto emit = [&](const char* stage, const std::string& label, bool ok, const std::string& note) {
         if (onProgress) onProgress({stage, label, note, 1, 1, ok});
     };
@@ -1200,19 +1197,15 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     auto run = [&](const char* stage, std::vector<mc263::dl::Task>& tasks,
                    bool onlyMissing) -> size_t {
         if (tasks.empty()) return 0;
-        std::vector<std::string> failures;
-        bool stageCancelled = false;
-        auto cb = [&](size_t d, size_t t, const std::string& label, bool ok,
-                      const std::string& note) {
-            if (note == "cached") cached.fetch_add(1);
-            else if (ok) downloaded.fetch_add(1);
-            if (onProgress) onProgress({stage, label, note, d, t, ok});
+        auto cb = [&](const mc263::dl::TaskProgress& p) {
+            if (p.note == "cached") cached.fetch_add(1);
+            else if (p.ok) downloaded.fetch_add(1);
+            if (onProgress) onProgress({stage, p.label, p.note, p.done, p.total, p.ok});
         };
-        const size_t f = mc263::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing,
-                                             cb, failures, cancelled, &stageCancelled);
-        if (stageCancelled || isCancelled()) cancelHit = true;
-        failed.fetch_add(f);
-        return f;
+        const auto outcome = mc263::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing, cb, stop);
+        if (outcome.cancelled || isCancelled()) cancelHit = true;
+        failed.fetch_add(outcome.failed);
+        return outcome.failed;
     };
 
     // 任务构造：install 与 verify 共用，避免两套路径规则漂移。
@@ -1299,7 +1292,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         }
         auto verifyPhase = [&](const char* stage, std::vector<mc263::dl::Task>& tasks) {
             if (tasks.empty()) return;
-            auto pr = mc263::dl::probeTasks(tasks, jobs, cancelled,
+            auto pr = mc263::dl::probeTasks(tasks, jobs, stop,
                 [&](size_t checked, size_t total, size_t bad) {
                     emit(stage, "校验 " + std::to_string(checked) + "/" + std::to_string(total) +
                                     "，异常 " + std::to_string(bad), true, "");
@@ -1337,8 +1330,8 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     // ----------------------------------------------------------- install ----
     // 1) 版本清单与版本 json
     JValue manifest;
-    if (!fetchManifest(c.mirror, cache, manifest, err, cancelled)) {
-        if (cancelled && cancelled()) cancelHit = true;
+    if (!fetchManifest(c.mirror, cache, manifest, err, stop)) {
+        if (stop.stop_requested()) cancelHit = true;
         result.error = "版本清单下载失败: " + err;
         return finish();
     }
@@ -1410,15 +1403,15 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
 
     // 4) Mojang 官方 Java 运行时
     if (want("runtime") && c.arch != "aarch64") {
-        std::string rtText;
-        if (!mc263::dl::fetchText("https://launchermeta.mojang.com/v1/products/java-runtime/"
-                                  "2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json",
-                                  c.mirror, cache, 60, rtText, err, cancelled)) {
-            if (cancelled && cancelled()) cancelHit = true;
-            result.error = "JRE 清单下载失败: " + err;
+        auto rtText = mc263::dl::fetchText(
+            "https://launchermeta.mojang.com/v1/products/java-runtime/"
+            "2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json", c.mirror, cache, 60, stop);
+        if (!rtText) {
+            if (stop.stop_requested()) cancelHit = true;
+            result.error = "JRE 清单下载失败: " + rtText.error();
             return finish();
         }
-        auto rtRes = mc263::parseJson(rtText);
+        auto rtRes = mc263::parseJson(*rtText);
         if (!rtRes) { result.error = "JRE 清单解析失败: " + rtRes.error(); return finish(); }
         JValue rt = std::move(*rtRes);
         const JValue* jv = vj.find("javaVersion");
@@ -1431,13 +1424,13 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         const JValue* mf = first ? first->find("manifest") : nullptr;
         const JValue* murl = mf ? mf->find("url") : nullptr;
         if (!murl) { result.error = "找不到 " + component + " 的运行时清单"; return finish(); }
-        std::string mfText;
-        if (!mc263::dl::fetchText(murl->str(), c.mirror, cache, 60, mfText, err, cancelled)) {
-            if (cancelled && cancelled()) cancelHit = true;
-            result.error = "运行时文件清单下载失败: " + err;
+        auto mfText = mc263::dl::fetchText(murl->str(), c.mirror, cache, 60, stop);
+        if (!mfText) {
+            if (stop.stop_requested()) cancelHit = true;
+            result.error = "运行时文件清单下载失败: " + mfText.error();
             return finish();
         }
-        auto filesRes = mc263::parseJson(mfText);
+        auto filesRes = mc263::parseJson(*mfText);
         if (!filesRes) { result.error = "运行时文件清单解析失败: " + filesRes.error(); return finish(); }
         JValue files = std::move(*filesRes);
         const JValue* fobj = files.find("files");
