@@ -573,7 +573,10 @@ public:
             std::error_code nec;
             std::filesystem::create_directories(noteDir, nec);
             const auto cp = noteDir / ("launcher-crash-" + core::trashStamp() + ".log");
-            std::snprintf(g_crashLogPath, sizeof g_crashLogPath, "%s", cp.c_str());
+            // 启动阶段格式化进固定缓冲区；崩溃处理器只读这块内存，不做任何分配
+            const auto n = std::format_to_n(g_crashLogPath, sizeof g_crashLogPath - 1, "{}",
+                                           cp.string());
+            *n.out = '\0';
         }
         defaultPalette_ = qApp->palette();
         requiredJava_ = core::requiredJavaMajor(layout_, cfg_.version);

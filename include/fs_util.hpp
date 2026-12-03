@@ -1,6 +1,6 @@
 // fs_util.hpp -- 文件系统小工具（C++26 / POSIX，header-only）
 //
-// 失败一律走 mc263::Status / Result<T>（见 result.hpp），不再用 std::string& err 出参。
+// 失败一律走 mc263::Status / Result<T>（见 result.hpp），不再用字符串出参传错误。
 #pragma once
 
 #include "result.hpp"

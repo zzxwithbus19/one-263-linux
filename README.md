@@ -77,7 +77,7 @@ mc26-one/
 │   ├── mc263.desktop           应用菜单项（Exec=mc263-qt）
 │   └── mc263.svg               图标
 └── tests/
-    ├── core_test.cpp           134 项核心单测
+    ├── core_test.cpp           196 项核心单测
     ├── downloader_test.cpp     C++ 下载器测试 CLI
     ├── downloader_test.sh      下载器 + mock CDN 自测（15 项）
     ├── mock_cdn.py             离线模拟 Mojang 下载端点（真实 SHA1）
