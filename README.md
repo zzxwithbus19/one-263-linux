@@ -17,7 +17,11 @@ minecraft/               ← 游戏目录（首次运行自动建，可在设置
 
 ## 1. 安装
 
-支持**Arch Linux(gcc16.2.1+)、Debian-testing(forkxy14)/Ubuntu26.xx(gcc15.2.1+) 和 Fedora44/45(gcc16.2.1+)**。
+支持 **Debian 14+（GCC 16.2.0+）、Fedora 44/45（GCC 16.2.1+）、Arch Linux（GCC 16.2.1+）**。
+
+编译基线统一为 **ISO C++26 / GCC 16**：默认 `make` 走 `g++`，Qt 侧 Debian 14 与 Fedora 45 为 **Qt 6.11.2**、Arch 为 **Qt 6.12**（代码只用 ≥ 6.11 的稳定 API，两版都要能编）。
+三个 C++ 分支（`main` / `fedora` / `Mac-os`）共用这套基线；macOS 支持单独在 `Mac-os` 分支推进，该分支同样用 Homebrew GCC 16（`g++-16`），
+**不以 AppleClang 为基线**。`CXX=clang++ make` 仅作可选的兼容验证，不进验收门禁。
 
 ### 1.1 快捷安装
 
@@ -51,6 +55,7 @@ mc26-one/
 ├── README.md
 ├── install.sh                  一键安装（pacman / deb / rpm / ELF 自动选择 + 摘要校验）
 ├── include/
+│   ├── result.hpp              统一错误返回类型（Status / Result<T>，std::expected）
 │   ├── launcher_core.hpp       布局 / 配置 / Java 探测 / 兼容性 / 启动 / meminfo / 版本隔离 / 加载器 / 目录扫描
 │   ├── download.hpp            curl 下载后端 + SHA1 + 并发池 + 取消/校验探测
 │   ├── modrinth.hpp            Modrinth 搜索 / 版本 / 下载（公开 API，无需 key）
@@ -72,7 +77,7 @@ mc26-one/
 │   ├── mc263.desktop           应用菜单项（Exec=mc263-qt）
 │   └── mc263.svg               图标
 └── tests/
-    ├── core_test.cpp           130 项核心单测
+    ├── core_test.cpp           134 项核心单测
     ├── downloader_test.cpp     C++ 下载器测试 CLI
     ├── downloader_test.sh      下载器 + mock CDN 自测（15 项）
     ├── mock_cdn.py             离线模拟 Mojang 下载端点（真实 SHA1）

@@ -51,9 +51,9 @@ def qt_cflags():
 
 
 def main():
-    cxx = os.environ.get("CXX", "clang++")
+    cxx = os.environ.get("CXX", "g++")
     qt = qt_cflags()
-    common = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Iinclude"]
+    common = ["-std=c++26", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Iinclude"]
 
     entries = [
         {
@@ -71,6 +71,14 @@ def main():
                           "-o", os.path.join(ROOT, "build/core-test")],
             "directory": ROOT,
             "output": os.path.join(ROOT, "build/core-test"),
+        },
+        {
+            "file": os.path.join(ROOT, "tests/downloader_test.cpp"),
+            "arguments": [cxx, *common, "-pthread",
+                          os.path.join(ROOT, "tests/downloader_test.cpp"),
+                          "-o", os.path.join(ROOT, "build/downloader-test")],
+            "directory": ROOT,
+            "output": os.path.join(ROOT, "build/downloader-test"),
         },
     ]
 
