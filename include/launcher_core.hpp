@@ -995,28 +995,27 @@ struct LaunchPlan {
     bool ok() const { return error.empty() && !argv.empty(); }
 };
 
-inline bool extractNatives(const std::vector<fs::path>& jars, const fs::path& dir, std::string& err) {
-    if (auto r = fsx::makeDirs(dir); !r) { err = r.error(); return false; }
+[[nodiscard]] inline Status extractNatives(std::span<const fs::path> jars, const fs::path& dir) {
+    if (auto r = fsx::makeDirs(dir); !r) return r;
     for (const auto& jar : jars) {
         if (!fsx::isFile(jar)) continue;
         mc263::zip::Archive ar;
-        if (!ar.openFile(jar, err)) { err.clear(); continue; }
+        if (!ar.openFile(jar)) continue;   // 打不开的 jar 跳过（natives 不是必需件）
         for (const auto& e : ar.entries()) {
-            std::string name = e.name;
-            size_t slash = name.find_last_of('/');
-            std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+            const std::string& name = e.name;
+            const std::size_t slash = name.find_last_of('/');
+            const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
             if (base.find(".so") == std::string::npos) continue;
-            std::vector<uint8_t> data;
-            std::string e2;
-            if (!ar.read(e, data, e2)) continue;
-            fs::path out = dir / base;
+            auto data = ar.read(e);
+            if (!data) continue;
+            const fs::path out = dir / base;
             std::ofstream f(out, std::ios::binary);
-            if (f) { f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())); }
+            if (f) f.write(reinterpret_cast<const char*>(data->data()),
+                           static_cast<std::streamsize>(data->size()));
             ::chmod(out.c_str(), 0755);
         }
     }
-    err.clear();
-    return true;
+    return {};
 }
 
 inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaInfo& java) {
@@ -1027,8 +1026,7 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     if (!vm.ok()) { p.error = vm.error; return p; }
     if (auto r = l.ensure(); !r) { p.error = "无法创建运行目录: " + r.error(); return p; }
     fs::path natives = l.nativesDir / effectiveVersionId(l, c);
-    std::string err;
-    if (!extractNatives(vm.nativeJars, natives, err)) { p.error = err; return p; }
+    if (auto r = extractNatives(vm.nativeJars, natives); !r) { p.error = r.error(); return p; }
 
     // 版本隔离（始终开启，不提供关闭）：每个版本自己的 gameDir，存档 / mods / 资源包互不影响
     const fs::path isolated = isolatedGameDir(l, c);

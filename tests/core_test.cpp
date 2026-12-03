@@ -9,7 +9,9 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <span>
 #include <string>
+#include <sys/stat.h>
 
 namespace fs = std::filesystem;
 using namespace mc263::core;
@@ -669,6 +671,60 @@ broken = "not-a-color"
         check(mc263::jstr(*j, "missing", "dflt") == "dflt" && mc263::jbool(*j, "missing", true) &&
                   mc263::jnum(*j, "missing", 7) == 7 && mc263::jstrings(*j, "missing").empty(),
               "JSON：便捷取值缺字段走默认值");
+    }
+
+    // 18) P4：ZIP（crc 编译期表 / Archive 禁拷贝 / Writer→Archive 往返与权限位）
+    {
+        static_assert(!std::is_copy_constructible_v<mc263::zip::Archive>,
+                      "Archive 持有 FILE*，必须禁止拷贝");
+        check(mc263::zip::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u,
+              "ZIP：CRC32 已知向量 0xCBF43926");
+
+        const fs::path zpath = root / "zip" / "roundtrip.zip";
+        const std::string payload = "native-bytes-0123456789";
+        {
+            mc263::zip::Writer w;
+            check(w.open(zpath).has_value(), "ZIP：Writer 打开");
+            check(w.addBytes("META-INF/config.json", "{\"a\":1}\n", 0644).has_value(),
+                  "ZIP：写文本条目");
+            check(w.addEntry("natives/libtest.so",
+                             std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
+                                                      payload.size()),
+                             0755, 0,
+                             std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
+                                                      payload.size()))
+                      .has_value(),
+                  "ZIP：写 STORED 二进制条目");
+            check(w.finish().has_value(), "ZIP：Writer 收尾");
+            check(w.entries().size() == 2 && w.bytesWritten() > 0, "ZIP：条目计数与字节数");
+        }
+        {
+            mc263::zip::Archive ar;
+            check(ar.openFile(zpath).has_value(), "ZIP：Archive 打开刚写的包");
+            check(ar.entries().size() == 2, "ZIP：读回两个条目");
+            const mc263::zip::Entry* so = nullptr;
+            for (const auto& e : ar.entries())
+                if (e.name == "natives/libtest.so") so = &e;
+            check(so != nullptr, "ZIP：能找到 .so 条目");
+            if (so) {
+                auto data = ar.read(*so);
+                check(data && std::string(data->begin(), data->end()) == payload,
+                      "ZIP：内容与 CRC 往返一致");
+                check((so->unixMode & 0777) == 0755, "ZIP：权限位往返一致");
+            }
+            const fs::path ex = root / "zip" / "extract";
+            check(ar.extractAll(ex).has_value(), "ZIP：extractAll 成功");
+            struct stat st{};
+            const fs::path soFile = ex / "natives" / "libtest.so";
+            check(fs::is_regular_file(soFile) && ::stat(soFile.c_str(), &st) == 0 &&
+                      (st.st_mode & 0777) == 0755,
+                  "ZIP：解包后权限位为 0755");
+        }
+
+        // 损坏的包必须报错而不是崩溃
+        { std::ofstream o(root / "zip" / "broken.zip"); o << "not a zip at all"; }
+        mc263::zip::Archive bad;
+        check(!bad.openFile(root / "zip" / "broken.zip").has_value(), "ZIP：坏包返回错误");
     }
 
     std::cout << "core: " << passed << " 项通过\n";
