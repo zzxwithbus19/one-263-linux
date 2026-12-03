@@ -172,23 +172,21 @@ int main() {
          "description":"现代渲染优化","downloads":12345678},
         {"project_id":"DDEEFF","slug":"lithium","title":"Lithium","author":"jellysquid3",
          "description":"服务端/客户端逻辑优化","downloads":9876543}]})";
-    std::vector<mc263::modrinth::Hit> hits;
-    std::string merr;
-    check(mc263::modrinth::parseSearch(searchJson, hits, merr) && hits.size() == 2 &&
-              hits[0].id == "AABBCC" && hits[0].title == "Sodium" &&
-              hits[0].downloads == 12345678,
+    auto hitsRes = mc263::modrinth::parseSearch(searchJson);
+    check(hitsRes && hitsRes->size() == 2 && (*hitsRes)[0].id == "AABBCC" &&
+              (*hitsRes)[0].title == "Sodium" && (*hitsRes)[0].downloads == 12345678,
           "Modrinth 搜索响应解析");
 
     const std::string verJson = R"([{"id":"ver1","name":"Sodium 0.6","version_number":"0.6.0",
         "version_type":"release","game_versions":["26.3"],"loaders":["fabric"],
         "files":[{"url":"https://cdn/x.jar","filename":"sodium-0.6.jar","size":2048,
                   "primary":true,"hashes":{"sha1":"abc123"}}]}])";
-    std::vector<mc263::modrinth::Version> mvers;
-    check(mc263::modrinth::parseVersions(verJson, mvers, merr) && mvers.size() == 1 &&
-              mvers[0].gameVersions.size() == 1 && mvers[0].loaders[0] == "fabric" &&
-              mvers[0].versionType == "release" &&
-              mc263::modrinth::primaryFile(mvers[0]) != nullptr &&
-              mc263::modrinth::primaryFile(mvers[0])->sha1 == "abc123",
+    auto mversRes = mc263::modrinth::parseVersions(verJson);
+    check(mversRes && mversRes->size() == 1 && (*mversRes)[0].gameVersions.size() == 1 &&
+              (*mversRes)[0].loaders[0] == "fabric" &&
+              (*mversRes)[0].versionType == "release" &&
+              mc263::modrinth::primaryFile((*mversRes)[0]) != nullptr &&
+              mc263::modrinth::primaryFile((*mversRes)[0])->sha1 == "abc123",
           "Modrinth 版本响应解析");
     check(mc263::modrinth::urlEncode("a b/c") == "a%20b%2Fc", "Modrinth 查询参数转义");
 
@@ -202,20 +200,18 @@ int main() {
         }
         big += "}}";
 
-        std::string jerr;
         const auto t0 = std::chrono::steady_clock::now();
-        JValue j = mc263::jsonParse(big, jerr);
+        auto jr = mc263::parseJson(big);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
-        const JValue* objs = j.find("objects");
-        check(jerr.empty() && objs && objs->object().size() == 20000,
-              "JSON：2 万 key 对象解析完整");
+        const JValue* objs = jr ? jr->find("objects") : nullptr;
+        check(jr && objs && objs->object().size() == 20000, "JSON：2 万 key 对象解析完整");
         check(ms < 5000, "JSON：2 万 key 解析没有退化成 O(n²)（" +
                              std::to_string(ms) + " ms）");
 
-        JValue dup = mc263::jsonParse(R"({"a":1,"a":2,"b":3})", jerr);
-        const JValue* a = dup.find("a");
-        check(jerr.empty() && a && a->number() == 2 && dup.object().size() == 2,
+        auto dup = mc263::parseJson(R"({"a":1,"a":2,"b":3})");
+        const JValue* a = dup ? dup->find("a") : nullptr;
+        check(dup && a && a->number() == 2 && dup->object().size() == 2,
               "JSON：重复 key 仍然后值覆盖");
     }
 
@@ -305,10 +301,9 @@ Cached:          2097152 kB
                 {"file_name": "some-non-modrinth-mod.jar", "dependency_type": "required"}
             ]
         }])";
-        std::vector<mc263::modrinth::Version> vs;
-        std::string err;
-        check(mc263::modrinth::parseVersions(kVer, vs, err) && vs.size() == 1,
-              "Modrinth：版本数组解析");
+        auto vsRes = mc263::modrinth::parseVersions(kVer);
+        check(vsRes && vsRes->size() == 1, "Modrinth：版本数组解析");
+        const auto& vs = *vsRes;
         check(vs[0].dependencies.size() == 3, "Modrinth：dependencies 全部保留");
         check(vs[0].dependencies[0].projectId == "P1" && vs[0].dependencies[0].versionId == "depv" &&
                   vs[0].dependencies[0].type == "required",
@@ -640,6 +635,40 @@ broken = "not-a-color"
         check(!nc.load(root / "no-such-config.json").has_value(), "Config::load：缺文件返回错误");
         { std::ofstream o(root / "bad-config.json"); o << "{ bad json"; }
         check(!nc.load(root / "bad-config.json").has_value(), "Config::load：非法 JSON 返回错误");
+    }
+
+    // 17) P3：JSON 现代化（string_view 零拷贝 / 严格文法 / to_chars 往返）
+    {
+        const std::string_view sv = R"({"a": 1})";
+        auto j = mc263::parseJson(sv);
+        check(j && mc263::jnum(*j, "a") == 1, "JSON：string_view 输入直接解析");
+
+        for (const char* bad : {"01", "1.", ".5", "+1", "1e", "tru", "{\"a\": 01}"}) {
+            check(!mc263::parseJson(bad), std::string("JSON：严格文法拒绝 ") + bad);
+        }
+        auto off = mc263::parseJson("{\"a\": 01}");
+        check(!off && off.error().find("(offset ") != std::string::npos,
+              "JSON：严格文法错误的 offset 定位");
+
+        auto intj = mc263::parseJson("2048");
+        const std::string dumpedInt = intj ? mc263::jsonDump(*intj, 0) : "";
+        check(intj && dumpedInt.find("2048") != std::string::npos &&
+                  dumpedInt.find("2048.") == std::string::npos,
+              "JSON：整数 2048 输出不带小数点");
+        for (const char* lit : {"0.1", "1e308", "-0"}) {
+            auto a = mc263::parseJson(lit);
+            check(a.has_value(), std::string("JSON：数字解析 ") + lit);
+            auto b = a ? mc263::parseJson(mc263::jsonDump(*a, 0)) : mc263::Result<JValue>(mc263::fail("x"));
+            check(b && b->number() == a->number(), std::string("JSON：数字往返 ") + lit);
+        }
+
+        mc263::JValue esc = mc263::JValue::stringV(std::string(1, '\x01'));
+        check(mc263::jsonDump(esc, 0).find("\\u0001") != std::string::npos,
+              "JSON：控制字符转义为小写 \\u");
+
+        check(mc263::jstr(*j, "missing", "dflt") == "dflt" && mc263::jbool(*j, "missing", true) &&
+                  mc263::jnum(*j, "missing", 7) == 7 && mc263::jstrings(*j, "missing").empty(),
+              "JSON：便捷取值缺字段走默认值");
     }
 
     std::cout << "core: " << passed << " 项通过\n";

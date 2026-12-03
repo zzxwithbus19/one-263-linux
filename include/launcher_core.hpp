@@ -333,10 +333,9 @@ struct Config {
     [[nodiscard]] Status load(const fs::path& p) {
         auto text = fsx::readText(p);
         if (!text) return fail(text.error());
-        std::string err;
-        JValue j = mc263::jsonParse(*text, err);
-        if (!err.empty()) return fail(err);
-        *this = fromJson(j);
+        auto j = mc263::parseJson(*text);
+        if (!j) return fail(j.error());
+        *this = fromJson(*j);
         return {};
     }
     [[nodiscard]] Status save(const fs::path& p) const {
@@ -509,11 +508,10 @@ inline bool loaderVersions(const std::string& loader, const fs::path& cacheDir,
     out.clear();
     std::string text;
     if (!mc263::dl::fetchText(loaderBase(loader) + "/versions/loader", "", cacheDir, 25, text, err)) return false;
-    std::string jerr;
-    JValue j = mc263::jsonParse(text, jerr);
-    if (!jerr.empty()) { err = "解析加载器版本失败: " + jerr; return false; }
-    if (!j.isArray()) { err = "加载器版本响应不是数组"; return false; }
-    for (const JValue& v : j.array()) {
+    auto j = mc263::parseJson(text);
+    if (!j) { err = "解析加载器版本失败: " + j.error(); return false; }
+    if (!j->isArray()) { err = "加载器版本响应不是数组"; return false; }
+    for (const JValue& v : j->array()) {
         LoaderVersion lv;
         if (const JValue* x = v.find("version"); x && x->isString()) lv.version = x->str();
         if (const JValue* st = v.find("stable"); st) lv.stable = st->boolean(false);
@@ -557,15 +555,16 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
     if (!mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer + "/profile/json",
                               "", l.configDir / "cache", 30, profText, err))
         return false;
-    std::string jerr;
-    JValue prof = mc263::jsonParse(profText, jerr);
-    if (!jerr.empty()) { err = "profile json 解析失败: " + jerr; return false; }
+    auto profRes = mc263::parseJson(profText);
+    if (!profRes) { err = "profile json 解析失败: " + profRes.error(); return false; }
+    JValue prof = std::move(*profRes);
 
     std::string baseText;
     if (auto r = fsx::readText(vanilla); !r) { err = r.error(); return false; }
     else baseText = std::move(*r);
-    JValue json = mc263::jsonParse(baseText, jerr);
-    if (!jerr.empty()) { err = "原版 json 解析失败: " + jerr; return false; }
+    auto jsonRes = mc263::parseJson(baseText);
+    if (!jsonRes) { err = "原版 json 解析失败: " + jsonRes.error(); return false; }
+    JValue json = std::move(*jsonRes);
 
     const std::string dirName = baseVersion + "+" + loader;
     if (const JValue* mc = prof.find("mainClass"); mc && mc->isString())
@@ -633,9 +632,9 @@ inline std::string installedLoaderVersion(const Layout& l, const std::string& ga
     if (dirName.find('+') == std::string::npos) dirName += "+" + loader;
     auto text = fsx::readText(l.versionJson(dirName));
     if (!text || text->empty()) return {};
-    std::string jerr;
-    const JValue j = mc263::jsonParse(*text, jerr);
-    if (!jerr.empty()) return {};
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return {};
+    const JValue& j = *jr;
     const std::string prefix =
         loader == "quilt" ? "org.quiltmc:quilt-loader:" : "net.fabricmc:fabric-loader:";
     const JValue* libs = j.find("libraries");
@@ -779,10 +778,9 @@ inline int requiredJavaMajor(const Layout& l, const std::string& version) {
     const int guess = javaMajorForVersionName(version);
     auto text = fsx::readText(l.versionJson(version));
     if (!text) return guess;
-    std::string err;
-    JValue j = mc263::jsonParse(*text, err);
-    if (!err.empty()) return guess;
-    const JValue* jv = j.find("javaVersion");
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return guess;
+    const JValue* jv = jr->find("javaVersion");
     const JValue* jm = jv ? jv->find("majorVersion") : nullptr;
     return jm ? static_cast<int>(jm->number(guess)) : guess;
 }
@@ -831,9 +829,9 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     fs::path vj = l.versionJson(vid);
     auto textRes = fsx::readText(vj);
     if (!textRes) { m.error = "缺少版本 json: " + vj.string(); return m; }
-    std::string err;
-    m.json = mc263::jsonParse(*textRes, err);
-    if (!err.empty()) { m.error = "版本 json 解析失败: " + err; return m; }
+    auto parsed = mc263::parseJson(*textRes);
+    if (!parsed) { m.error = "版本 json 解析失败: " + parsed.error(); return m; }
+    m.json = std::move(*parsed);
     const JValue* id = m.json.find("id");
     m.id = id ? id->str() : c.version;
     const JValue* mc = m.json.find("mainClass");
@@ -1123,10 +1121,10 @@ inline std::vector<std::string> onlineVersions(const std::string& mirror,
     std::string text;
     if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                               mirror, cacheDir, 30, text, err)) return {};
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return {};
+    auto jr = mc263::parseJson(text);
+    if (!jr) return {};
     std::vector<std::string> out;
-    const JValue* vs = j.find("versions");
+    const JValue* vs = jr->find("versions");
     if (vs && vs->isArray()) {
         const size_t cap = limit == 0 ? (snapshots ? 30 : 20) : limit;
         for (const JValue& v : vs->array()) {
@@ -1147,9 +1145,9 @@ inline std::string latestSnapshot(const std::string& mirror, const fs::path& cac
     std::string text;
     if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                               mirror, cacheDir, 30, text, err)) return {};
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return {};
-    const JValue* latest = j.find("latest");
+    auto jr = mc263::parseJson(text);
+    if (!jr) return {};
+    const JValue* latest = jr->find("latest");
     const JValue* snap = latest ? latest->find("snapshot") : nullptr;
     return snap ? snap->str() : std::string{};
 }
@@ -1161,8 +1159,10 @@ inline bool fetchManifest(const std::string& mirror, const fs::path& cache, JVal
     if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                               mirror, cache, 60, text, err, cancelled))
         return false;
-    out = mc263::jsonParse(text, err);
-    return err.empty();
+    auto jr = mc263::parseJson(text);
+    if (!jr) { err = jr.error(); return false; }
+    out = std::move(*jr);
+    return true;
 }
 
 inline std::string baseGameVersion(std::string v) {
@@ -1283,8 +1283,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = "本地没有 " + wanted + " 的版本 json，先下载这个版本再校验";
             return finish();
         }
-        JValue vj = mc263::jsonParse(*vtextRes, err);
-        if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
+        auto vjRes = mc263::parseJson(*vtextRes);
+        if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
+        JValue vj = std::move(*vjRes);
         const JValue* aid = vj.find("assetIndex");
         const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
         const fs::path idxPath = l.assetsDir / "indexes" / (assetId + ".json");
@@ -1318,8 +1319,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         if (want("assets") && aid && fsx::isFile(idxPath)) {
             auto idxRes = fsx::readText(idxPath);
             if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
-            JValue idx = mc263::jsonParse(*idxRes, err);
-            if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
+            auto idxParsed = mc263::parseJson(*idxRes);
+            if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
+            JValue idx = std::move(*idxParsed);
             std::vector<mc263::dl::Task> objects;
             addAssets(objects, idx, opt.limit);
             verifyPhase("assets", objects);
@@ -1371,8 +1373,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
 
     auto vtextRes = fsx::readText(l.versionJson(wanted));
     if (!vtextRes) { result.error = "版本 json 读取失败: " + vtextRes.error(); return finish(); }
-    JValue vj = mc263::jsonParse(*vtextRes, err);
-    if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
+    auto vjRes = mc263::parseJson(*vtextRes);
+    if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
+    JValue vj = std::move(*vjRes);
     const JValue* aid = vj.find("assetIndex");
     const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
     emit("version", "已解析版本 " + wanted + " / assetIndex " + assetId, true, "");
@@ -1398,8 +1401,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         }
         auto idxRes = fsx::readText(idxPath);
         if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
-        JValue idx = mc263::jsonParse(*idxRes, err);
-        if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
+        auto idxParsed = mc263::parseJson(*idxRes);
+        if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
+        JValue idx = std::move(*idxParsed);
         std::vector<mc263::dl::Task> tasks;
         addAssets(tasks, idx, opt.limit);
         run("assets", tasks, true);
@@ -1416,8 +1420,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = "JRE 清单下载失败: " + err;
             return finish();
         }
-        JValue rt = mc263::jsonParse(rtText, err);
-        if (!err.empty()) { result.error = "JRE 清单解析失败: " + err; return finish(); }
+        auto rtRes = mc263::parseJson(rtText);
+        if (!rtRes) { result.error = "JRE 清单解析失败: " + rtRes.error(); return finish(); }
+        JValue rt = std::move(*rtRes);
         const JValue* jv = vj.find("javaVersion");
         const JValue* cmpName = jv ? jv->find("component") : nullptr;
         const std::string component = cmpName ? cmpName->str() : "java-runtime-epsilon";
@@ -1434,8 +1439,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = "运行时文件清单下载失败: " + err;
             return finish();
         }
-        JValue files = mc263::jsonParse(mfText, err);
-        if (!err.empty()) { result.error = "运行时文件清单解析失败: " + err; return finish(); }
+        auto filesRes = mc263::parseJson(mfText);
+        if (!filesRes) { result.error = "运行时文件清单解析失败: " + filesRes.error(); return finish(); }
+        JValue files = std::move(*filesRes);
         const JValue* fobj = files.find("files");
         fs::path rtRoot = l.runtimeDir / component;
         std::vector<mc263::dl::Task> tasks;

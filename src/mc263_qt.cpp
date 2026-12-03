@@ -1443,10 +1443,12 @@ private:
         const auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, q, key, loader, ver, cache] {
-            std::vector<mc263::modrinth::Hit> hits;
-            std::string err;
-            const bool ok = mc263::modrinth::search(q.toStdString(), loader.toStdString(),
-                                                    ver.toStdString(), "downloads", cache, hits, err);
+            auto res = mc263::modrinth::search(q.toStdString(), loader.toStdString(),
+                                              ver.toStdString(), "downloads", cache);
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<mc263::modrinth::Hit> hits =
+                res ? std::move(*res) : std::vector<mc263::modrinth::Hit>{};
             QStringList items;
             if (ok) {
                 for (const auto& h : hits) {
@@ -1494,10 +1496,12 @@ private:
         const auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, q, loader, ver, sort, cache, type] {
-            std::vector<mc263::modrinth::Hit> hits;
-            std::string err;
-            const bool ok = mc263::modrinth::search(q.toStdString(), loader, ver, sort, cache, hits,
-                                                    err, type.toStdString());
+            auto res = mc263::modrinth::search(q.toStdString(), loader, ver, sort, cache,
+                                              type.toStdString());
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<mc263::modrinth::Hit> hits =
+                res ? std::move(*res) : std::vector<mc263::modrinth::Hit>{};
             QMetaObject::invokeMethod(qApp, [guard, ok, err, hits, type] {
                 if (guard) guard->applyModHits(ok, err, hits, type);
             }, Qt::QueuedConnection);
@@ -1556,10 +1560,11 @@ private:
         const auto mods = currentModsDir();  // 版本隔离：mods 跟着下拉框选的版本走
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, project, loader, ver, cache, mods, title] {
-            std::vector<mc263::modrinth::Version> list;
-            std::string err;
-            if (!mc263::modrinth::versions(project, loader, ver, cache, list, err)) {
-                const QString msg = "查版本失败：" + QString::fromStdString(err);
+            auto listRes = mc263::modrinth::versions(project, loader, ver, cache);
+            std::vector<mc263::modrinth::Version> list =
+                listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+            if (!listRes) {
+                const QString msg = "查版本失败：" + QString::fromStdString(listRes.error());
                 QMetaObject::invokeMethod(qApp, [guard, msg, title] {
                     if (!guard) return;
                     guard->modInstallBtn_->setEnabled(true);
@@ -1746,10 +1751,8 @@ private:
                         const std::string sha = mc263::dl::Sha1::ofFile(e.path, ierr);
                         QString pid;
                         if (ierr.empty()) {
-                            mc263::modrinth::Version iv;
-                            std::string verr;
-                            if (mc263::modrinth::versionByHash(sha, cache, iv, verr))
-                                pid = QString::fromStdString(iv.projectId);
+                            if (auto iv = mc263::modrinth::versionByHash(sha, cache))
+                                pid = QString::fromStdString(iv->projectId);
                         }
                         fileProject.insert(key, pid);
                     }
@@ -1769,9 +1772,9 @@ private:
                     continue;
                 }
                 if (!seen.insert(d.projectId).second) continue;
-                mc263::modrinth::Project p;
-                std::string perr;
-                const bool gotProject = mc263::modrinth::project(d.projectId, cache, p, perr);
+                auto pRes = mc263::modrinth::project(d.projectId, cache);
+                const mc263::modrinth::Project p = pRes ? *pRes : mc263::modrinth::Project{};
+                const bool gotProject = pRes.has_value();
                 DepChoice ch;
                 ch.projectId = d.projectId;
                 ch.preferredVersionId = d.versionId;
@@ -1779,9 +1782,11 @@ private:
                     gotProject && !p.title.empty() ? p.title : d.projectId);
                 // 已安装在当前版本 mods/ 里的前置不再要求选择/重复下载
                 if (depInstalled(d.projectId, gotProject ? p.slug : std::string())) continue;
-                std::vector<mc263::modrinth::Version> list;
-                std::string lerr;
-                if (!mc263::modrinth::versions(d.projectId, loader, ver, cache, list, lerr)) {
+                auto listRes = mc263::modrinth::versions(d.projectId, loader, ver, cache);
+                std::vector<mc263::modrinth::Version> list =
+                    listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+                if (!listRes) {
+                    const std::string& lerr = listRes.error();
                     mc263::modrinth::DepItem item;
                     item.projectId = d.projectId;
                     item.title = ch.title.toStdString();
@@ -1957,13 +1962,12 @@ private:
                 item.file = *f;
                 plan.resolved.push_back(std::move(item));
             }
-            std::string err;
             for (const auto& sd : selected) {
-                mc263::modrinth::DepPlan sub;
-                mc263::modrinth::resolveDependencies(sd.version, loader, ver, cache, sub, err);
-                for (auto& x : sub.resolved)
+                auto subRes = mc263::modrinth::resolveDependencies(sd.version, loader, ver, cache);
+                if (!subRes) continue;
+                for (auto& x : subRes->resolved)
                     if (seen.insert(x.projectId).second) plan.resolved.push_back(std::move(x));
-                for (const auto& x : sub.manual) addManual(x);
+                for (const auto& x : subRes->manual) addManual(x);
             }
             for (const auto& x : manual) addManual(x);
             QMetaObject::invokeMethod(qApp, [guard, root, plan, mods, title] {
@@ -1986,9 +1990,11 @@ private:
         const auto dest = base / (type == "shader" ? "shaderpacks" : "resourcepacks");
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, project, ver, cache, dest, title] {
-            std::vector<mc263::modrinth::Version> list;
-            std::string err;
-            if (!mc263::modrinth::versions(project, "", ver, cache, list, err)) {
+            auto listRes = mc263::modrinth::versions(project, "", ver, cache);
+            std::vector<mc263::modrinth::Version> list =
+                listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+            if (!listRes) {
+                const std::string err = listRes.error();
                 QMetaObject::invokeMethod(qApp, [guard, err] {
                     if (!guard) return;
                     guard->modInstallBtn_->setEnabled(true);
@@ -2236,12 +2242,15 @@ private:
                 std::string err;
                 const std::string sha = mc263::dl::Sha1::ofFile(e.path, err);
                 if (!err.empty()) { ++failed; lines << name + "  读文件失败"; continue; }
-                mc263::modrinth::Version cur;
-                if (!mc263::modrinth::versionByHash(sha, cache, cur, err)) {
+                auto curRes = mc263::modrinth::versionByHash(sha, cache);
+                if (!curRes) {
                     ++skipped; lines << name + "  不在 Modrinth 上，跳过"; continue;
                 }
-                std::vector<mc263::modrinth::Version> list;
-                if (!mc263::modrinth::versions(cur.projectId, loader, ver, cache, list, err) || list.empty()) {
+                mc263::modrinth::Version cur = std::move(*curRes);
+                auto listRes = mc263::modrinth::versions(cur.projectId, loader, ver, cache);
+                std::vector<mc263::modrinth::Version> list =
+                    listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+                if (!listRes || list.empty()) {
                     ++skipped; lines << name + "  没有适配 " + QString::fromStdString(ver) + " 的版本，跳过"; continue;
                 }
                 if (list.front().id == cur.id) { ++skipped; lines << name + "  已是最新"; continue; }
