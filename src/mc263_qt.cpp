@@ -12,6 +12,10 @@
 #include "launcher_core.hpp"
 #include "modrinth.hpp"
 
+#include <format>
+#include <print>
+#include <stop_token>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -1506,13 +1510,13 @@ private:
         }).detach();
     }
 
-    void applyModHits(bool ok, const std::string& err,
+    void applyModHits(bool ok, const std::string& why,
                       const std::vector<mc263::modrinth::Hit>& hits, const QString& type) {
         modSearchBtn_->setEnabled(true);
         if (type != modContentType()) return;
         modTable_->setRowCount(0);
         if (!ok) {
-            modState_->setText("搜索失败：" + QString::fromStdString(err));
+            modState_->setText("搜索失败：" + QString::fromStdString(why));
             return;
         }
         for (const auto& h : hits) {
@@ -2183,12 +2187,10 @@ private:
             auto* stateItem = instModTable_->item(idx.row(), 1);
             if (!nameItem) continue;
             const bool enabled = stateItem && stateItem->text() == "启用";
-            std::string err;
-            if (core::setEntryEnabled(std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                                      !enabled, err))
-                ++changed;
-            else
-                modLog_->appendPlainText("切换失败：" + QString::fromStdString(err));
+            const auto r = core::setEntryEnabled(
+                std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()), !enabled);
+            if (r) ++changed;
+            else modLog_->appendPlainText("切换失败：" + QString::fromStdString(r.error()));
         }
         refreshInstalledMods();
         instModState_->setText(QString("已切换 %1 个（.disabled 后缀 = 游戏不加载）").arg(changed));
@@ -2207,13 +2209,11 @@ private:
         for (const auto& idx : rows) {
             auto* nameItem = instModTable_->item(idx.row(), 0);
             if (!nameItem) continue;
-            std::string err;
-            std::filesystem::path moved;
-            if (core::moveToTrash(std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                                  core::trashRoot(layout_), moved, err))
-                ++removed;
-            else
-                modLog_->appendPlainText("删除失败：" + QString::fromStdString(err));
+            const auto r = core::moveToTrash(
+                std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
+                core::trashRoot(layout_));
+            if (r) ++removed;
+            else modLog_->appendPlainText("删除失败：" + QString::fromStdString(r.error()));
         }
         refreshInstalledMods();
         instModState_->setText(QString("已移到回收站 %1 个（资源页「回收站」可恢复）").arg(removed));
@@ -2802,10 +2802,9 @@ private:
                 auto* st = t->item(idx.row(), 1);
                 if (!nameItem) continue;
                 const bool enabled = st && st->text() == "启用";
-                std::string err;
                 if (core::setEntryEnabled(
                         std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                        !enabled, err))
+                        !enabled))
                     ++changed;
             }
             refreshResources();
@@ -2838,12 +2837,9 @@ private:
                         break;
                     }
                 } else {
-                    std::string err;
-                    std::filesystem::path moved;
-                    if (core::moveToTrash(p, core::trashRoot(layout_), moved, err))
-                        ++done;
-                    else
-                        resState_->setText("删除失败：" + QString::fromStdString(err));
+                    const auto r = core::moveToTrash(p, core::trashRoot(layout_));
+                    if (r) ++done;
+                    else resState_->setText("删除失败：" + QString::fromStdString(r.error()));
                 }
             }
             refreshResources();
@@ -2867,9 +2863,9 @@ private:
                 const auto p = std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString());
                 for (const auto& it : items) {
                     if (it.payload != p) continue;
-                    std::string err;
-                    if (core::restoreTrash(it, err)) ++done;
-                    else lastErr = QString::fromStdString(err);
+                    const auto r = core::restoreTrash(it);
+                    if (r) ++done;
+                    else lastErr = QString::fromStdString(r.error());
                     break;
                 }
             }
@@ -2962,22 +2958,24 @@ private:
         auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, loader, cache] {
-            std::vector<core::LoaderVersion> list;
-            std::string err;
-            const bool ok = core::loaderVersions(loader, cache, list, err);
+            auto res = core::loaderVersions(loader, cache);
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<core::LoaderVersion> list =
+                res ? std::move(*res) : std::vector<core::LoaderVersion>{};
             QMetaObject::invokeMethod(qApp, [guard, ok, err, list, loader] {
                 if (guard) guard->applyLoaderVersions(ok, err, list, loader);
             }, Qt::QueuedConnection);
         }).detach();
     }
 
-    void applyLoaderVersions(bool ok, const std::string& err,
+    void applyLoaderVersions(bool ok, const std::string& why,
                              const std::vector<core::LoaderVersion>& list,
                              const std::string& loader) {
         loaderVerCombo_->clear();
         loaderVerCombo_->setEnabled(false);
         if (!ok || list.empty()) {
-            loaderState_->setText("获取失败：" + QString::fromStdString(err));
+            loaderState_->setText("获取失败：" + QString::fromStdString(why));
             return;
         }
         int latestIdx = -1;
@@ -3035,8 +3033,9 @@ private:
                                   : "安装中…（会下载加载器依赖）");
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, c, loader, lv, autoUpdate]() mutable {
-            std::string err;
-            const bool ok = core::installLoader(l, c, loader, lv, nullptr, err);
+            const auto st = core::installLoader(l, c, loader, lv);
+            const bool ok = st.has_value();
+            const std::string err = st ? std::string{} : st.error();
             QMetaObject::invokeMethod(qApp, [guard, ok, err, c, loader, lv, autoUpdate] {
                 if (!guard) return;
                 guard->loaderAutoUpdating_ = false;
@@ -3337,10 +3336,10 @@ private:
         theme_ = th;
         if (roundedCorners_) update();   // 背景是自绘的，换色后要重画
         if (qEnvironmentVariableIntValue("MC263_DEBUG_THEME") == 1)
-            std::fprintf(stderr, "mc263-qt: 配色=%s 色板=%s window=%s accent=%s\n",
-                         cfg_.themeSource.c_str(),
-                         m3_.valid() ? m3_.path.c_str() : "(系统调色板)",
-                         th.window.toUtf8().constData(), th.accent.toUtf8().constData());
+            std::println(stderr, "mc263-qt: 配色={} 色板={} window={} accent={}",
+                         cfg_.themeSource,
+                         m3_.valid() ? m3_.path : std::string("(系统调色板)"),
+                         th.window.toStdString(), th.accent.toStdString());
         const QString chevron = makeChevron(QString::fromStdString(layout_.configDir.string()),
                                             QColor(th.muted));
         qApp->setStyleSheet(buildStyleSheet(th, chevron));
@@ -3517,8 +3516,9 @@ private:
         const std::string mirror = cfg_.mirror;
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, mirror] {
-            std::string err;
-            const std::string id = core::latestSnapshot(mirror, l.configDir / "cache", err);
+            auto snap = core::latestSnapshot(mirror, l.configDir / "cache");
+            const std::string id = snap ? *snap : std::string{};
+            const std::string err = snap ? std::string{} : snap.error();
             QMetaObject::invokeMethod(qApp, [guard, id, err] {
                 if (!guard) return;
                 if (id.empty()) {
@@ -3539,8 +3539,10 @@ private:
         const bool snapshots = snapCheck_ && snapCheck_->isChecked();
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, mirror, snapshots] {
-            std::string err;
-            auto vers = core::onlineVersions(mirror, l.configDir / "cache", snapshots, 0, err);
+            auto res = core::onlineVersions(mirror, l.configDir / "cache", snapshots, 0);
+            const std::vector<std::string> vers =
+                res ? std::move(*res) : std::vector<std::string>{};
+            const std::string err = res ? std::string{} : res.error();
             QMetaObject::invokeMethod(qApp, [guard, vers, err] {
                 if (guard) guard->applyOnlineVersions(vers, QString::fromStdString(err));
             }, Qt::QueuedConnection);
@@ -3833,15 +3835,15 @@ private:
         QString langNotice;
         const std::string wantLang = core::effectiveGameLanguage(run);
         if (wantLang != run.appliedLanguage) {
-            std::string lerr;
-            if (core::applyGameLanguage(
-                    layout_.versionsDir / core::effectiveVersionId(layout_, cfg_), wantLang, lerr)) {
+            const auto langRes = core::applyGameLanguage(
+                layout_.versionsDir / core::effectiveVersionId(layout_, cfg_), wantLang);
+            if (langRes) {
                 vopt.appliedLanguage = wantLang;
                 cfg_.versionOptions[optId] = vopt;
                 (void)cfg_.save(layout_.configFile);
                 langNotice = "游戏语言 → " + QString::fromStdString(wantLang);
             } else {
-                langNotice = "写 options.txt 语言失败：" + QString::fromStdString(lerr);
+                langNotice = "写 options.txt 语言失败：" + QString::fromStdString(langRes.error());
             }
         }
         QString fallbackNotice;
@@ -3864,8 +3866,8 @@ private:
         // 日志落盘：<游戏目录>/note/launch-<版本>-<时间>.log，只留最近 10 个
         {
             const auto noteDir = layout_.gameDir / "note";
-            std::string lerr;
-            const auto logPath = core::newLogPath(noteDir, core::effectiveVersionId(layout_, cfg_), lerr);
+            const auto logRes = core::newLogPath(noteDir, core::effectiveVersionId(layout_, cfg_));
+            const std::filesystem::path logPath = logRes ? *logRes : std::filesystem::path{};
             if (!logPath.empty()) {
                 launchLogPath_ = logPath;
                 launchLogFile_.setFileName(QString::fromStdString(logPath.string()));
@@ -3912,13 +3914,14 @@ private:
                 launchLog_->appendPlainText(QString("已清理 %1 个旧日志（最多保留 10 个）").arg(removed));
             if (code == 0) return;
             // 非 0 退出当作崩溃：把本次日志、latest.log、hs_err、crash-report 拼成一份摘要
-            std::string cerr;
-            const auto report = core::collectCrashReport(layout_, core::effectiveVersionId(layout_, cfg_),
-                                                         launchLogPath_, code, cerr);
-            if (report.empty()) {
-                launchLog_->appendPlainText("生成崩溃摘要失败：" + QString::fromStdString(cerr));
+            const auto reportRes = core::collectCrashReport(
+                layout_, core::effectiveVersionId(layout_, cfg_), launchLogPath_, code);
+            if (!reportRes) {
+                launchLog_->appendPlainText("生成崩溃摘要失败：" +
+                                            QString::fromStdString(reportRes.error()));
                 return;
             }
+            const std::filesystem::path& report = *reportRes;
             launchLog_->appendPlainText("崩溃摘要：" + QString::fromStdString(report.string()));
             showCrashReport(report);
         });
@@ -4074,18 +4077,18 @@ int main(int argc, char** argv) {
     // 缺插件时回退 xcb（XWayland），两者都没有则直接给出安装提示后退出。
     const core::PlatformPick pick = preparePlatform();
     if (pick.fatal) {
-        std::fprintf(stderr,
-                     "mc263-qt: %s\n"
+        std::println(stderr,
+                     "mc263-qt: {}\n"
                      "  Fedora : sudo dnf install qt6-qtwayland\n"
                      "  openSUSE: sudo zypper install libQt6WaylandClient6\n"
-                     "  或在有 X11/XWayland 时指定：'QT_QPA_PLATFORM=xcb' %s\n",
-                     pick.note.c_str(), argv[0]);
+                     "  或在有 X11/XWayland 时指定：'QT_QPA_PLATFORM=xcb' {}",
+                     pick.note, argv[0]);
         return 1;
     }
     if (pick.plugin == "xcb" && waylandSession())
-        std::fprintf(stderr, "mc263-qt: %s\n", pick.note.c_str());
+        std::println(stderr, "mc263-qt: {}", pick.note);
     if (qEnvironmentVariable("MC263_VERBOSE") == "1")
-        std::fprintf(stderr, "mc263-qt: %s\n", pick.note.c_str());
+        std::println(stderr, "mc263-qt: {}", pick.note);
 
     QApplication app(argc, argv);
     app.setApplicationName("mc263");

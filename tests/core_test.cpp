@@ -419,13 +419,14 @@ broken = "not-a-color"
         check(bName == "b.jar" && bDisabled, "文件管理：.disabled 显示为禁用且名称去掉后缀");
 
         fs::path bPath = d / "b.jar.disabled";
-        check(setEntryEnabled(bPath, true, e), "文件管理：启用（去 .disabled）");
+        check(setEntryEnabled(bPath, true).has_value(), "文件管理：启用（去 .disabled）");
         check(fs::exists(d / "b.jar") && !fs::exists(bPath), "文件管理：启用后文件已改名");
-        check(setEntryEnabled(d / "b.jar", false, e), "文件管理：禁用（加 .disabled）");
+        check(setEntryEnabled(d / "b.jar", false).has_value(), "文件管理：禁用（加 .disabled）");
         check(fs::exists(bPath), "文件管理：禁用后文件带 .disabled");
 
         fs::path note = root / "note";
-        fs::path logPath = newLogPath(note, "26.3+fabric", e);
+        auto logRes = newLogPath(note, "26.3+fabric");
+        const fs::path logPath = logRes ? *logRes : fs::path{};
         check(!logPath.empty() && fs::is_directory(note), "日志：note 目录会创建");
         check(logPath.filename().string().rfind("launch-26.3-fabric-", 0) == 0,
               "日志：文件名含版本标签与时间");
@@ -445,8 +446,8 @@ broken = "not-a-color"
         fs::create_directories(saves / "My World" / "region", ec);
         { std::ofstream o(saves / "My World" / "level.dat"); o << "level-data"; }
 
-        fs::path moved;
-        check(moveToTrash(saves / "My World", trash, moved, e), "回收站：世界移入成功 " + e);
+        auto movedRes = moveToTrash(saves / "My World", trash);
+        check(movedRes.has_value(), "回收站：世界移入成功 " + movedRes.error_or(""));
         check(!fs::exists(saves / "My World"), "回收站：原位置已清空");
         auto items = listTrash(trash);
         check(items.size() == 1 && items[0].isDir && items[0].name == "My World",
@@ -454,24 +455,26 @@ broken = "not-a-color"
         check(items[0].original == saves / "My World", "回收站：记录了原始路径");
         check(items[0].size >= 10, "回收站：统计出条目大小");
 
-        check(restoreTrash(items[0], e), "回收站：恢复成功 " + e);
+        const auto restored = restoreTrash(items[0]);
+        check(restored.has_value(), "回收站：恢复成功 " + restored.error_or(""));
         check(fs::exists(saves / "My World" / "level.dat"), "回收站：文件回到原处");
         check(listTrash(trash).empty(), "回收站：恢复后条目消失");
 
         // 原位置被占用时恢复，不能覆盖
-        check(moveToTrash(saves / "My World", trash, moved, e), "回收站：再次移入");
+        check(moveToTrash(saves / "My World", trash).has_value(), "回收站：再次移入");
         fs::create_directories(saves / "My World", ec);
         { std::ofstream o(saves / "My World" / "level.dat"); o << "new-level"; }
         auto again = listTrash(trash);
-        check(again.size() == 1 && restoreTrash(again[0], e), "回收站：同名时恢复不覆盖 " + e);
+        check(again.size() == 1 && restoreTrash(again[0]).has_value(),
+              "回收站：同名时恢复不覆盖");
         check(fs::exists(saves / "My World" / "level.dat") &&
                   fs::exists(saves / "My World (2)" / "level.dat"),
               "回收站：重名自动加序号，两份都在");
 
         // 已经在回收站里的东西不能再套一层
-        check(moveToTrash(saves / "My World (2)", trash, moved, e), "回收站：第三次移入");
+        check(moveToTrash(saves / "My World (2)", trash).has_value(), "回收站：第三次移入");
         auto third = listTrash(trash);
-        check(third.size() == 1 && !moveToTrash(third[0].payload, trash, moved, e),
+        check(third.size() == 1 && !moveToTrash(third[0].payload, trash).has_value(),
               "回收站：拒绝把回收站里的东西再移进去");
 
         uint64_t freed = 0;
@@ -495,8 +498,10 @@ broken = "not-a-color"
         fs::create_directories(cl.gameDir / "note", ec);
         { std::ofstream o(launchLog); o << "launcher line\n"; }
 
-        const auto rep = collectCrashReport(cl, "26.3", launchLog, 1, e);
-        check(!rep.empty() && fs::is_regular_file(rep), "崩溃摘要：文件已生成 " + e);
+        auto repRes = collectCrashReport(cl, "26.3", launchLog, 1);
+        check(repRes && fs::is_regular_file(*repRes),
+              "崩溃摘要：文件已生成 " + repRes.error_or(""));
+        const fs::path rep = repRes ? *repRes : fs::path{};
         auto textRes = fsx::readText(rep);
         check(textRes.has_value(), "崩溃摘要：能读回 " + textRes.error_or(""));
         const std::string& text = *textRes;
@@ -571,7 +576,8 @@ broken = "not-a-color"
         fs::path gd = root / "langtest";
         fs::create_directories(gd, ec);
         { std::ofstream o(gd / "options.txt"); o << "fov:70\nlang:en_us\nfoo:1\n"; }
-        check(applyGameLanguage(gd, "zh_cn", e), "语言：写入 options.txt 成功");
+        const auto langWrote = applyGameLanguage(gd, "zh_cn");
+        check(langWrote.has_value(), "语言：写入 options.txt 成功 " + langWrote.error_or(""));
         auto textRes = fsx::readText(gd / "options.txt");
         check(textRes.has_value(), "语言：options.txt 能读回");
         const std::string& text = *textRes;
@@ -581,7 +587,7 @@ broken = "not-a-color"
         check(text.find("lang:en_us") == std::string::npos, "语言：不再有 en_us");
 
         fs::path fresh = root / "langfresh";
-        check(applyGameLanguage(fresh, "ja_jp", e), "语言：没有 options.txt 时直接创建");
+        check(applyGameLanguage(fresh, "ja_jp").has_value(), "语言：没有 options.txt 时直接创建");
         auto freshText = fsx::readText(fresh / "options.txt");
         check(freshText && freshText->find("lang:ja_jp") != std::string::npos,
               "语言：新文件里是 ja_jp");
@@ -760,6 +766,68 @@ broken = "not-a-color"
         check(emptyExp && *emptyExp, "SHA1：空期望值退化为存在性检查");
         auto noFile = mc263::dl::sha1Matches(root / "sha" / "nope.bin", "");
         check(noFile && !*noFile, "SHA1：文件不存在时存在性检查为 false");
+    }
+
+    // 20) P6：Config 字段表（往返 / 键顺序 / 非法值回退 / 缺字段默认）
+    {
+        Config c;
+        c.version = "26.3"; c.username = "Alex"; c.javaPath = "/usr/bin/java";
+        c.mirror = "bmclapi"; c.arch = "aarch64"; c.gameDir = "/tmp/gd";
+        c.autoMemory = false; c.memoryMb = 8192; c.minMemoryMb = 512; c.jobs = 6;
+        c.fabric = true; c.profile = "quilt"; c.language = "zh_cn"; c.appliedLanguage = "zh_cn";
+        c.gameDisplay = "wayland"; c.themeSource = "noctalia";
+        c.extraJvmArgs = {"-Dfoo=1", "-Db=2"};
+        c.components = {"jar", "assets"};
+        VersionOptions vo;
+        vo.extraJvmArgs = {"-Xmx1G"};
+        vo.language = "ja_jp";
+        vo.gameDisplay = "x11";
+        vo.appliedLanguage = "ja_jp";
+        c.versionOptions["26.3+fabric"] = vo;
+
+        const JValue j = c.toJson();
+        const Config back = Config::fromJson(j);
+        check(back.username == "Alex" && back.javaPath == "/usr/bin/java" &&
+                  back.mirror == "bmclapi" && back.arch == "aarch64" &&
+                  back.gameDir == "/tmp/gd" && !back.autoMemory && back.memoryMb == 8192 &&
+                  back.minMemoryMb == 512 && back.jobs == 6 && back.fabric &&
+                  back.profile == "quilt" && back.language == "zh_cn" &&
+                  back.appliedLanguage == "zh_cn" && back.gameDisplay == "wayland" &&
+                  back.themeSource == "noctalia" && back.extraJvmArgs.size() == 2 &&
+                  back.components.size() == 2,
+              "Config：字段表全字段往返一致");
+        const auto itv = back.versionOptions.find("26.3+fabric");
+        check(itv != back.versionOptions.end() && itv->second.language == "ja_jp" &&
+                  itv->second.gameDisplay == "x11" && itv->second.extraJvmArgs.size() == 1,
+              "Config：versionOptions 往返一致");
+
+        // 键顺序必须是旧顺序（写回后 diff 稳定、旧版本也能读）
+        const std::string dumped = mc263::jsonDump(j, 0);
+        const char* keys[] = {"version", "username", "javaPath", "mirror", "arch", "gameDir",
+                              "autoMemory", "memoryMb", "minMemoryMb", "jobs", "fabric", "profile",
+                              "language", "appliedLanguage", "gameDisplay", "themeSource",
+                              "extraJvmArgs", "components", "versionOptions"};
+        std::size_t pos = 0;
+        bool ordered = true;
+        for (const char* k : keys) {
+            const std::size_t at = dumped.find(std::string("\"") + k + "\"");
+            if (at == std::string::npos || at < pos) { ordered = false; break; }
+            pos = at;
+        }
+        check(ordered, "Config：JSON 键顺序与旧版一致");
+
+        auto bad = mc263::parseJson(
+            R"({"themeSource":"neon","gameDisplay":"drm","memoryMb":64,"jobs":3})");
+        const Config fixed = Config::fromJson(*bad);
+        check(fixed.themeSource == "auto" && fixed.gameDisplay == "auto" && fixed.memoryMb == 256,
+              "Config：非法枚举回退 auto、内存钳到 256");
+        check(fixed.version == "26.3" && fixed.mirror == "official" && fixed.jobs == 3,
+              "Config：缺字段走默认值");
+
+        auto extra = mc263::parseJson(R"({"username":"S","unknownKey":{"a":1},"memoryMb":"oops"})");
+        const Config keep = Config::fromJson(*extra);
+        check(keep.username == "S" && keep.memoryMb == 4096,
+              "Config：未知键忽略、类型不符不覆盖");
     }
 
     std::cout << "core: " << passed << " 项通过\n";
