@@ -25,3 +25,9 @@ __pycache__/
 # 换发行版/机器后跑 make compile-db 重新生成
 compile_commands.json
 .codebuddy/
+
+# .NET（tools/csgui）
+bin/
+obj/
+*.user
+project.assets.json

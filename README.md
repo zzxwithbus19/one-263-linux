@@ -94,6 +94,20 @@ mc26-one/
 
 ---
 
+## C# 界面草图（fedora / Mac-os）
+
+`tools/csgui/` 用 C# + Avalonia 画主窗口草图，能开窗口也能离屏导出 PNG；产品本体仍是 C++ 那份。
+
+```zsh
+cd tools/csgui
+dotnet run                     # 打开窗口
+dotnet run -- --export 1.png   # 离屏渲染成 PNG
+```
+
+macOS 上装 .NET 10 SDK 即可跑（`brew install --cask dotnet-sdk`）。
+
+---
+
 ## 4. 常见问题
 
 
