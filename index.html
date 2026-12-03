@@ -252,6 +252,7 @@ footer{border-top:1px solid var(--line);background:var(--bg-soft);padding:36px 0
         <div class="chips">
           <span class="chip"><b>AGPL-3.0</b> 开源</span>
           <span class="chip">Linux · Wayland</span>
+          <span class="chip">运行时 <b>Qt 6.11+</b></span>
           <span class="chip">加载器 <b>Fabric · Quilt</b></span>
         </div>
         <h1>mc263 <span>启动器</span></h1>
@@ -276,9 +277,9 @@ footer{border-top:1px solid var(--line);background:var(--bg-soft);padding:36px 0
 
   <div class="container stats" aria-label="数字">
     <div class="stat"><div class="stat-num">1.2<small>MB</small></div><div class="stat-label">单个 ELF</div><div class="stat-note">mc263-qt，无需 moc</div></div>
-    <div class="stat"><div class="stat-num">130<small>项</small></div><div class="stat-label">核心离线单测</div><div class="stat-note">另有 15 项下载器自测</div></div>
+    <div class="stat"><div class="stat-num">196<small>项</small></div><div class="stat-label">核心离线单测</div><div class="stat-note">另有 15 项下载器自测</div></div>
     <div class="stat"><div class="stat-num">7<small>页</small></div><div class="stat-label">主界面</div><div class="stat-note">启动 / 下载 / 资源 / 版本 / 目录 / 资源 / 支持</div></div>
-    <div class="stat"><div class="stat-num">0</div><div class="stat-label">内嵌浏览器</div><div class="stat-note">C++23 + Qt6 Widgets</div></div>
+    <div class="stat"><div class="stat-num">0</div><div class="stat-label">内嵌浏览器</div><div class="stat-note">C++26 + Qt6 Widgets</div></div>
   </div>
 
   <section class="section" id="features">
@@ -362,7 +363,7 @@ footer{border-top:1px solid var(--line);background:var(--bg-soft);padding:36px 0
       <div class="section-head">
         <p class="eyebrow">下载</p>
         <h2>我想要！</h2>
-        <p>Arch用sh安装;Fedora / openSUSE 走 COPR；Debian 系出 .deb；没有包管理器的环境用独立 ELF。#发行版包管理器安装时会自动补全依赖。</p>
+        <p>Arch用sh安装;Fedora / openSUSE 走 COPR；Debian 系出 .deb；没有包管理器的环境用独立 ELF。</p>
       </div>
 
       <div class="tabs" role="tablist" aria-label="安装方式">
@@ -378,22 +379,24 @@ footer{border-top:1px solid var(--line);background:var(--bg-soft);padding:36px 0
           <div class="download-head"><h3>Arch Linux</h3><span class="req">Arch 系（含 CachyOS）· x86_64 · .pkg.tar.zst</span></div>
           <div class="dl-grid">
             <div class="codebox">
-              <div class="codebox-head"><span class="cmd">一键安装（自动识别发行版）</span><button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh">复制</button></div>
-<pre>curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh</pre>
+              <div class="codebox-head"><span class="cmd">一键安装（自动识别发行版）</span><button class="copy" data-copy="curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh&#10;bash ./install.sh">复制</button></div>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh
             </div>
             <div class="side">
               <h4>说明</h4>
               <ul>
-                <li>走 <code>pacman -U</code>，包来自 Releases</li>
-                <li>只装 Arch 包：<code>install.sh --pacman</code></li>
-                <li>装指定 tag：<code>install.sh --tag &lt;tag&gt;</code></li>
+                <li>脚本按发行版自动选路线，Arch 系走 <code>pacman -U</code></li>
+                <li>先下载再执行：别用 <code>curl … | sh</code>，Kali 等的 /bin/sh 是 dash</li>
+                <li>装指定 tag：<code>bash ./install.sh --tag &lt;tag&gt;</code></li>
               </ul>
             </div>
           </div>
           <div class="dl-grid">
             <div class="codebox">
-              <div class="codebox-head"><span class="cmd">卸载</span><button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --uninstall">复制</button></div>
-<pre>curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --uninstall
+              <div class="codebox-head"><span class="cmd">卸载</span><button class="copy" data-copy="curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh&#10;bash ./install.sh --uninstall">复制</button></div>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh --uninstall
 <i># 或</i>
 sudo pacman -Rns mc263</pre>
             </div>
@@ -407,7 +410,7 @@ sudo pacman -Rns mc263</pre>
 
       <div class="panel" id="panel-fedora" role="tabpanel">
         <div class="download-card">
-          <div class="download-head"><h3>Fedora</h3><span class="req">COPR · 有签名</span></div>
+          <div class="download-head"><h3>Fedora 44 / 45</h3><span class="req">COPR · 有签名</span></div>
           <div class="dl-grid">
             <div class="codebox">
               <div class="codebox-head"><span class="cmd">COPR</span><button class="copy" data-copy="sudo dnf copr enable cxc123/one-263-linux&#10;sudo dnf install mc263">复制</button></div>
@@ -418,6 +421,7 @@ sudo dnf install mc263</pre>
               <h4>说明</h4>
               <ul>
                 <li>install.sh 遇到 Fedora 系不会自己装，只打印这两行</li>
+                <li>强制走 rpm：<code>bash ./install.sh --rpm</code></li>
                 <li>卸载：<code>sudo dnf remove mc263</code></li>
               </ul>
             </div>
@@ -447,11 +451,12 @@ sudo zypper install mc263</pre>
 
       <div class="panel" id="panel-debian" role="tabpanel">
         <div class="download-card">
-          <div class="download-head"><h3>Debian / Ubuntu</h3><span class="req">Ubuntu 26.04+ / Debian 13+ · .deb</span></div>
+          <div class="download-head"><h3>Debian / Ubuntu</h3><span class="req">Debian 14+ · .deb</span></div>
           <div class="dl-grid">
             <div class="codebox">
-              <div class="codebox-head"><span class="cmd">install.sh --deb</span><button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --deb">复制</button></div>
-<pre>curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --deb</pre>
+              <div class="codebox-head"><span class="cmd">install.sh --deb</span><button class="copy" data-copy="curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh&#10;bash ./install.sh --deb">复制</button></div>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh --deb
             </div>
             <div class="side">
               <h4>说明</h4>
@@ -466,11 +471,12 @@ sudo zypper install mc263</pre>
 
       <div class="panel" id="panel-elf" role="tabpanel">
         <div class="download-card">
-          <div class="download-head"><h3>其它 / 免安装 ELF</h3><span class="req">x86_64 / aarch64 · 约 1.2 MB · 不碰包管理器</span></div>
+          <div class="download-head"><h3>其它 / 免安装 ELF</h3><span class="req">x86_64 / aarch64 · 约 1.2 MB · 需 Qt ≥ 6.11</span></div>
           <div class="dl-grid">
             <div class="codebox">
-              <div class="codebox-head"><span class="cmd">独立 ELF</span><button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --elf">复制</button></div>
-<pre>curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh -s -- --elf
+              <div class="codebox-head"><span class="cmd">独立 ELF</span><button class="copy" data-copy="curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh&#10;bash ./install.sh --elf">复制</button></div>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh --elf
 <i># 或从 Releases 下载 mc263-qt-26.3-x86_64，然后</i>
 sudo dnf install qt6-qtbase qt6-qtwayland curl   <i># 换成你发行版的包名</i>
 chmod +x mc263-qt-26.3-x86_64 &amp;&amp; ./mc263-qt-26.3-x86_64</pre>
@@ -479,6 +485,7 @@ chmod +x mc263-qt-26.3-x86_64 &amp;&amp; ./mc263-qt-26.3-x86_64</pre>
               <h4>运行时前置</h4>
               <ul>
                 <li>Fedora：<code>qt6-qtbase qt6-qtwayland curl</code></li>
+                <li>Debian：<code>libqt6widgets6 libqt6dbus6 libqt6waylandclient6 curl</code></li>
                 <li>openSUSE：<code>qt6-qtbase libQt6WaylandClient6 curl</code></li>
                 <li>Arch 系：<code>qt6-base qt6-wayland curl</code></li>
               </ul>
@@ -487,7 +494,7 @@ chmod +x mc263-qt-26.3-x86_64 &amp;&amp; ./mc263-qt-26.3-x86_64</pre>
           </div>
         </div>
       </div>
-      <p class="download-foot">install.sh 会先校验 SHA256（优先 GitHub digest，其次 SHA256SUMS）再安装，不匹配直接退出。</p>
+      <p class="download-foot">install.sh 会先校验 SHA256（优先 GitHub digest，其次 SHA256SUMS）再安装，不匹配直接退出。#发行版包管理器安装时会自动补全依赖；装二进制包不需要编译器。</p>
 
       <div class="steps" style="margin-top:56px">
         <div class="step"><h3>安装启动器</h3><p>按上面的发行版选一种方式装好，应用菜单里会出现「Minecraft 26.3」。</p></div>
@@ -502,7 +509,7 @@ chmod +x mc263-qt-26.3-x86_64 &amp;&amp; ./mc263-qt-26.3-x86_64</pre>
       <div class="section-head">
         <p class="eyebrow">构建</p>
         <h2>从源码编译</h2>
-        <p>只需要 Qt6 开发包和一个够新的编译器：Clang ≥ 19（默认），或 <code>CXX=g++</code> 回退到 GCC ≥ 15。C++23，不需要 moc。</p>
+        <p>编译基线是 ISO C++26 + GCC 16.2（Debian 14 / Fedora 44、45 / Arch），运行时要求 Qt ≥ 6.11。默认 <code>make</code> 走 <code>g++</code>，<code>CXX=clang++ make</code> 只作兼容验证。不需要 moc。</p>
       </div>
       <div class="two-col">
         <div class="card">
@@ -510,11 +517,12 @@ chmod +x mc263-qt-26.3-x86_64 &amp;&amp; ./mc263-qt-26.3-x86_64</pre>
           <p>全部离线，不需要网络。</p>
           <div class="codebox">
             <div class="codebox-head"><span class="cmd">make</span><button class="copy" data-copy="make&#10;make check">复制</button></div>
-<pre>make            <i># 编译 build/mc263-qt（默认 clang++，-Oz 体积优先）</i>
-make check      <i># 130 项核心单测 + 15 项下载器 + mock CDN 自测</i>
+<pre>make            <i># 编译 build/mc263-qt（默认 g++，-Os 体积优先）</i>
+make check      <i># 196 项核心单测 + 15 项下载器 + mock CDN 自测</i>
+make smoke      <i># offscreen 启动并截图 build/smoke.png</i>
 make info       <i># 看编译器 / Qt6 状态</i></pre>
           </div>
-          <p class="card-note">开发包：Arch <code>qt6-base</code>；Fedora / openSUSE <code>qt6-qtbase-devel</code>。</p>
+          <p class="card-note">开发包：Arch <code>qt6-base</code>；Fedora / openSUSE <code>qt6-qtbase-devel</code>；Debian <code>qt6-base-dev</code>。编译器不支持 <code>-std=c++26</code> 时 make 会直接给中文提示。</p>
         </div>
         <div class="card">
           <h3>打包</h3>
@@ -523,7 +531,7 @@ make info       <i># 看编译器 / Qt6 状态</i></pre>
             <div class="codebox-head"><span class="cmd">make rpm / arch / deb</span><button class="copy" data-copy="make rpm&#10;make arch&#10;make deb">复制</button></div>
 <pre>make rpm        <i># rpmbuild → dist/*.rpm + 独立 ELF + SHA256SUMS</i>
 make arch       <i># 源码包 → PKGBUILD → makepkg（不走 AUR）</i>
-make deb        <i># 暂存树 → dpkg-deb → dist/deb/*.deb</i></pre>
+make deb        <i># 暂存树 → dpkg-deb → dist/deb/*.deb（Debian 14+）</i></pre>
           </div>
           <p class="card-note">COPR 的完整构建线在 <code>fedora</code> 分支；<code>make compile-db</code> 可重新生成 clangd 用的 compile_commands.json。</p>
         </div>
@@ -548,7 +556,7 @@ make deb        <i># 暂存树 → dpkg-deb → dist/deb/*.deb</i></pre>
         </details>
         <details>
           <summary>支持哪些发行版？</summary>
-          <p>Arch 系(含 CachyOS);Fedora / openSUSE 走 COPR ;Debian 系用 .deb分发方式；其它发行版使用ELF文件</p>
+          <p>Arch 系(含 CachyOS);Fedora 44/45 与 openSUSE 走 COPR ;Debian 14+ 用 .deb分发方式；其它发行版使用ELF文件。运行时都需要 Qt ≥ 6.11。</p>
         </details>
         <details>
           <summary>两个版本的存档 / Mod 会串吗？</summary>
