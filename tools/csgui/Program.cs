@@ -12,10 +12,14 @@ internal static class Program
     {
         var export = ArgValue(args, "--export");
         if (export is null)
-            return Build().StartWithClassicDesktopLifetime(args);
+        {
+            AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+            return 0;
+        }
 
-        // 离屏：UseHeadlessDrawing=false 才会真的走 Skia 画图，截出来不是空白
-        Build()
+        // 离屏：UseHeadlessDrawing=false 才会真的走 Skia 画图，截出来不是空白。
+        // 这里不能再叠 UsePlatformDetect —— 窗口平台只能选一个。
+        AppBuilder.Configure<App>()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .SetupWithoutStarting();
 
@@ -31,7 +35,7 @@ internal static class Program
         }
 
         frame.Save(export);
-        Console.WriteLine($"已导出 {export}（{frame.PixelSize.Width}×{frame.PixelSize.Height}）");
+        Console.WriteLine($"已导出 {export}（{frame.PixelSize.Width}x{frame.PixelSize.Height}）");
         return 0;
     }
 
@@ -41,7 +45,4 @@ internal static class Program
             if (args[i] == name) return args[i + 1];
         return null;
     }
-
-    private static AppBuilder Build() =>
-        AppBuilder.Configure<App>().UsePlatformDetect();
 }
