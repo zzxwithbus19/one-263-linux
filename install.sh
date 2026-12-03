@@ -1,18 +1,38 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # mc263 一键安装
+#   运行基线：Qt ≥ 6.11（Debian 14 / Fedora 45 的 6.11.2、Arch 的 6.12）；
+#   源码构建基线是 C++26 + GCC 16，安装二进制包时不需要编译器。
 #   按发行版分流（不是按"装了哪个包管理器"）：
 #     Arch 系   → pacman 装 .pkg.tar.zst
-#     Debian 系 → apt 装 .deb（Ubuntu 26.04+ / Debian 13+）
-#     Fedora 系 → 不装，打印 COPR 的 dnf 命令后退出（COPR 用 Fedora 密钥签名）
+#     Debian 系 → apt 装 .deb（Debian 14+）
+#     Fedora 系 → 不装，打印 COPR 的 dnf 命令后退出（Fedora 44/45，COPR 用 Fedora 密钥签名）
 #     SUSE 系   → 不装，打印 COPR 的 zypper addrepo 命令后退出（同一个项目有 Tumbleweed chroot）
 #     其它      → 独立 ELF
 #   --elf / --rpm / --pacman / --deb / --uninstall / --tag <tag> 可强制指定路线
+#   脚本用 bash 写（Arch / Debian / Fedora 都自带 bash），zsh 也能直接跑。
+#   先下载再执行，别用 `curl … | sh`：Kali 等的 /bin/sh 是 dash，语法直接炸。
 #
-#   curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --tag pre非生产     # 装某个 pre-release
+#   curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+#   bash ./install.sh                        # 或者 zsh ./install.sh
+#   bash ./install.sh --tag pre非生产         # 装某个 pre-release
 #
-# 环境变量：MC263_VER、MC263_DEB_REV、MC263_REPO、MC263_TAG
-set -eu
+# 环境变量：MC263_VER、MC263_PKGREL、MC263_DEB_REV、MC263_BIN_DIR、MC263_KEEP_DIR、MC263_REPO、MC263_TAG
+
+# ---------- shell 守卫 ----------
+# 这里只用 POSIX 语法，dash 也读得懂：万一有人还是 `curl … | sh`（Kali 的 /bin/sh
+# 就是 dash），先给能照抄的命令再退出，别让人对着一堆语法报错猜。
+if [ -z "${BASH_VERSION:-}" ] && [ -z "${ZSH_VERSION:-}" ]; then
+    cat >&2 <<'EOF'
+错误: 本脚本用 bash 写，请这样跑：
+  curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+  bash ./install.sh          # 或者 zsh ./install.sh
+EOF
+    exit 1
+fi
+
+# 目标 shell 是 bash（三个发行版都默认有）。脚本只用 bash 与 zsh 的共通写法：
+# 不用数组 / mapfile / ${var,,} 这类 zsh 没有的东西，所以 zsh ./install.sh 也能跑。
+set -euo pipefail
 
 REPO="${MC263_REPO:-zzxwithbus19/one-263-linux}"
 VER="${MC263_VER:-26.3}"
@@ -35,6 +55,82 @@ die()  { printf '错误: %s\n' "$*" >&2; exit 1; }
 
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; DEFAULT_BIN="/usr/local/bin"; else SUDO="sudo"; DEFAULT_BIN="$HOME/.local/bin"; fi
 BIN_DIR="${MC263_BIN_DIR:-$DEFAULT_BIN}"
+
+# 帮助内嵌在脚本里：管道执行（curl | bash，脚本体就是标准输入）时 $0 不是本文件，
+# 以前用 sed 从 $0 里截注释，管道下只会读到 shell 的二进制。
+usage() {
+    cat <<'EOF'
+mc263 一键安装
+  运行基线：Qt >= 6.11（Debian 14 / Fedora 45 的 6.11.2、Arch 的 6.12）
+  构建基线：C++26 + GCC 16（装二进制包不需要编译器）
+
+发行版分流（不是按"装了哪个包管理器"）：
+  Arch 系   → pacman 装 .pkg.tar.zst
+  Debian 系 → apt 装 .deb（Debian 14+）
+  Fedora 系 → 不装，打印 COPR 的 dnf 命令后退出（Fedora 44/45）
+  SUSE 系   → 不装，打印 COPR 的 zypper addrepo 命令后退出
+  其它      → 独立 ELF
+
+选项：
+  --elf            强制走独立 ELF（不经过包管理器）
+  --rpm            强制走 rpm（dnf / zypper）
+  --pacman         强制走 pacman 本地包
+  --deb            强制走 .deb
+  --tag <tag>      指定 release tag（可装 pre-release）
+  -u, --uninstall  卸载（保留 ~/.local/share/mc263）
+  -h, --help       显示本帮助
+
+用法（bash / zsh 都行；先下载再执行，不需要 chmod +x）：
+  curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+  bash ./install.sh              # 或者 zsh ./install.sh
+  bash ./install.sh --elf        # 换路线 / 指定 tag 同理
+  bash ./install.sh --tag pre非生产
+
+环境变量：MC263_VER、MC263_PKGREL、MC263_DEB_REV、MC263_BIN_DIR、MC263_KEEP_DIR、MC263_REPO、MC263_TAG
+EOF
+}
+
+# ---------- Qt 运行时版本闸门 ----------
+# 代码基线是 Qt >= 6.11（Debian 14 / Fedora 45 的 6.11.2、Arch 的 6.12）。
+# libQt6Core.so.6 的 soname 不带次版本号，真实版本只能从符号链接目标里读；
+# 装完提醒一句，比让用户对着「符号未定义」的启动失败自己猜要省事。
+QT_MIN=6.11
+
+qt_runtime_version() {
+    lib="$(ldconfig -p 2>/dev/null | awk '/libQt6Core\.so\.6 /{print $NF; exit}')" || return 1
+    [ -n "$lib" ] || return 1
+    real="$(readlink -f "$lib" 2>/dev/null)" || return 1
+    [ -n "$real" ] || return 1
+    case "${real##*/}" in
+        libQt6Core.so.*) ver="${real##*/libQt6Core.so.}" ;;
+        *) return 1 ;;
+    esac
+    # 只认带次版本号的实体文件（libQt6Core.so.6.11.2）；只剩 .so.6 时报不出真实版本
+    case "$ver" in *.*) ;; *) return 1 ;; esac
+    case "$ver" in ''|*[!0-9.]*) return 1 ;; esac
+    printf '%s\n' "$ver"
+}
+
+ver_ge() {  # ver_ge <已有版本> <要求版本>：按 . 分段比数字，相等算满足
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        na = split(a, A, "."); nb = split(b, B, ".")
+        n = (na > nb) ? na : nb
+        for (i = 1; i <= n; i++) {
+            x = (i <= na) ? A[i] + 0 : 0
+            y = (i <= nb) ? B[i] + 0 : 0
+            if (x > y) exit 0
+            if (x < y) exit 1
+        }
+        exit 0
+    }'
+}
+
+check_qt_runtime() {
+    qt_ver="$(qt_runtime_version)" || return 0     # 系统还没 Qt：依赖由包管理器补，别误报
+    ver_ge "$qt_ver" "$QT_MIN" && return 0
+    warn "系统 Qt 是 $qt_ver，低于本包基线 $QT_MIN（Debian 14+ / Fedora 45 / Arch 现行版本）"
+    warn "mc263-qt 会因为缺符号启动失败；请先把系统升级到带 Qt >= $QT_MIN 的发行版"
+}
 
 # ---------- 发行版识别 ----------
 # 不能只看 uname：Fedora 上可以装 CachyOS 内核（uname -r 里带 cachyos），系统仍是
@@ -75,7 +171,7 @@ while [ $# -gt 0 ]; do
         --deb) MODE=deb ;;
         -u|--uninstall) MODE=uninstall ;;
         --tag) TAG="${2:-}"; shift ;;
-        -h|--help) sed -n '2,10p' "$0" 2>/dev/null || true; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) die "未知参数: $1（可用 --elf / --rpm / --pacman / --deb / --tag <tag> / --uninstall）" ;;
     esac
     shift
@@ -114,13 +210,13 @@ uninstall() {
 }
 
 # 装包要用 root：先把 sudo 凭证拿到手，别等下载完 20 MB 才在最后一步弹密码
-# （curl … | sh 时标准输入是脚本本身，中途再问密码很容易卡住或失败）
+# （管道执行时标准输入就是脚本体，中途再问密码容易卡住；所以先把凭证拿到手）
 ask_for_root() {
     [ -n "$SUDO" ] || return 0            # 已经是 root
     step "需要管理员权限，先确认 sudo"
     if ! $SUDO -v; then
         die "拿不到 sudo 权限。可以改成用 root 跑：
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo sh -s -- --$MODE"
+  sudo bash ./install.sh --$MODE"
     fi
 }
 
@@ -142,11 +238,11 @@ rpm 由 COPR 的密钥签名，但仓库元数据（repomd.xml）没有 .asc，�
 
 只想拿一个二进制、不碰包管理器：
 
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --elf
+  bash ./install.sh --elf
 
 非要装未签名的 rpm：
 
-  sh install.sh --rpm
+  bash ./install.sh --rpm
 EOF
             ;;
         *)
@@ -162,11 +258,11 @@ Fedora 的包走 COPR 源，用 Fedora 官方密钥签名，dnf 会自动验签�
 
 只想拿一个二进制、不碰包管理器：
 
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --elf
+  bash ./install.sh --elf
 
 非要用未签名的 rpm（Fedora 45+ 会拒装，见 README 6.4）：
 
-  sh install.sh --rpm
+  bash ./install.sh --rpm
 EOF
             ;;
     esac
@@ -315,8 +411,8 @@ step "下载 $ASSET"
 if ! fetch "$URL" "$TMP/$ASSET"; then
     if [ "$MODE" = pacman ]; then
         die "下载失败：$URL
-Arch 的 .pkg.tar.zst 由 main 分支的打包脚本产出，release 里不一定有。确认后重试，或改走：
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh"
+Arch 的 .pkg.tar.zst 由 main 分支的打包脚本产出，release 里不一定有。确认后重试，或先下载 install.sh 再走：
+  bash ./install.sh"
     fi
     die "下载失败：$URL"
 fi
@@ -345,12 +441,13 @@ install_elf() {
     echo "  已安装到 $BIN_DIR/mc263-qt"
 
     if ! ldconfig -p 2>/dev/null | grep -q 'libQt6Widgets\.so\.6'; then
-        warn "系统里没找到 libQt6Widgets.so.6，直接运行会失败。按发行版装："
+        warn "系统里没找到 libQt6Widgets.so.6，直接运行会失败。按发行版装（Qt 要 >= $QT_MIN）："
         echo "  Fedora:   sudo dnf install qt6-qtbase qt6-qtwayland curl" >&2
         echo "  openSUSE: sudo zypper install qt6-qtbase libQt6WaylandClient6 curl" >&2
         echo "  Arch:     sudo pacman -S qt6-base qt6-wayland curl" >&2
-        echo "  Debian:   sudo apt install qt6-base-dev curl" >&2
+        echo "  Debian:   sudo apt install libqt6widgets6 libqt6dbus6 libqt6waylandclient6 curl" >&2
     fi
+    check_qt_runtime
     command -v curl >/dev/null 2>&1 || warn "没有 curl，下载功能不可用（装一个即可）"
 
     case ":$PATH:" in
@@ -383,9 +480,10 @@ install_deb() {
     printf '手动排查：\n' >&2
     printf '  sudo apt install %s\n' "$keep" >&2
     printf '  sudo dpkg -i %s && sudo apt-get -f install\n\n' "$keep" >&2
-    printf 'Ubuntu 24.04 / Debian 12 的 Qt 6.4 缺 QPalette::Accent，本包要求 Qt 6.6+，\n' >&2
-    printf '支持范围是 Ubuntu 26.04+ / Debian 13+。版本不够请改走独立 ELF：\n' >&2
-    printf '  curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh -s -- --elf\n' "$REPO" >&2
+    printf '本包基线是 Qt >= 6.11（Debian 14 起）。Debian 13 及更早只有 Qt 6.8，\n' >&2
+    printf '装上也会因缺符号启动失败，支持范围是 Debian 14+；其它发行版请先确认\n' >&2
+    printf 'Qt >= 6.11 再重跑本脚本（--elf 路线同样需要这个版本）：\n' >&2
+    printf '  bash ./install.sh\n' >&2
     die "安装失败：$(basename "$deb")"
 }
 
@@ -407,7 +505,7 @@ sig_help() {  # sig_help <保留下来的包路径>
     printf '       sudo dnf copr enable cxc123/one-263-linux\n' >&2
     printf '       sudo dnf install mc263\n\n' >&2
     printf '  2) 装免安装 ELF（不经过 rpm，仍然做过 SHA256 校验）\n' >&2
-    printf '       curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | sh -s -- --elf\n\n' "$REPO" >&2
+    printf '       bash ./install.sh --elf\n\n' >&2
     printf '  3) 你确认过来源、愿意自己承担风险，只对这一次放宽校验：\n' >&2
     printf '       sudo dnf install --nogpgcheck %s\n' "$keep" >&2
     printf '     这个包已留在上面这个路径。请不要为此修改 /etc/rpm/macros.verify。\n' >&2
@@ -430,11 +528,13 @@ elif [ "$MODE" = pacman ]; then
     if ! $SUDO pacman -U --noconfirm "$TMP/$ASSET"; then
         warn "pacman -U 失败。若是缺依赖，先自己装："
         echo "  sudo pacman -S --needed qt6-base qt6-wayland curl" >&2
-        echo "然后重跑：sh install.sh --pacman" >&2
+        echo "然后重跑：bash ./install.sh --pacman" >&2
         die "安装失败：$ASSET"
     fi
+    check_qt_runtime
 elif [ "$MODE" = deb ]; then
     install_deb "$TMP/$ASSET"
+    check_qt_runtime
 else
     if fetch "$BASE/mc263-signing-key.asc" "$TMP/key.asc" 2>/dev/null; then
         step "导入签名公钥"
@@ -457,8 +557,9 @@ else
             exit 1
         fi
     fi
+    check_qt_runtime
 fi
 
 step "完成"
 echo "启动：mc263-qt    或应用菜单里的「Minecraft 26.3」"
-echo "卸载：curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --uninstall"
+echo "卸载：bash ./install.sh --uninstall（install.sh 删了就重新下载一次）"

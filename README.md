@@ -26,8 +26,13 @@ minecraft/               ← 游戏目录（首次运行自动建，可在设置
 ### 1.1 快捷安装
 
 ```zsh
-curl -fsSL https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh | sh
+curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh        # 或者 zsh ./install.sh
 ```
+
+脚本用 bash 写，不要用 `./install.sh`（下载来的文件没有可执行位）或 `curl … | sh`
+（Kali 等系统的 `/bin/sh` 是 dash，会直接语法报错）。脚本里会先做一次 shell 检查，
+真被 dash 跑到也会提示改用 `bash ./install.sh`。
 
 ### 1.2 免安装 ELF（约1M）
 
