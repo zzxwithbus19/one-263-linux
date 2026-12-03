@@ -61,6 +61,12 @@ logs/
 # 只留在本地
 docs/
 
+# ---------- .NET（tools/csgui） ----------
+bin/
+obj/
+*.user
+project.assets.json
+
 # ---------- 系统 / 桌面 ----------
 .Trash-0/
 .DS_Store

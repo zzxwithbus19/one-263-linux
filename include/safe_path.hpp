@@ -1,8 +1,8 @@
-// safe_path.hpp -- 输出路径守卫（C++17/23，header-only）
+// safe_path.hpp -- 输出路径守卫（C++26，header-only）
 //
 // 规则（默认，无需配置）：
 //   1. 所有写入目标必须位于「沙箱根目录」之下。默认沙箱根 = mc263-linux 项目目录
-//      （自动从可执行文件位置/当前目录向上找 Makefile + src/build_263.cpp 推导）。
+//      （自动从可执行文件位置/当前目录向上找 Makefile + src/mc263_qt.cpp 推导）。
 //   2. 沙箱外的系统敏感路径一律硬拒绝：/、/etc、/usr、/bin、/sbin、/lib*、
 //      /boot、/dev、/proc、/sys、/root、/var、/opt、/run、/srv、/mnt、/media、
 //      /home（含其子目录，避免把文件散落到用户主目录）。
@@ -18,6 +18,7 @@
 #pragma once
 
 #include "fs_util.hpp"
+#include "result.hpp"
 
 #include <filesystem>
 #include <string>
@@ -67,10 +68,14 @@ inline bool isBlocked(const fs::path& abs) {
 inline fs::path defaultSandboxRoot(const char* argv0 = nullptr) {
     std::string env = mc263::fsx::env("MC263_SANDBOX_ROOT");
     if (!env.empty()) return normalize(fs::path(env));
+    // 锚点必须是仓库里真实存在的文件：旧版探测 src/build_263.cpp（早已改名/不存在），
+    // 导致“向上找项目根”永远失败、静默退化成 current_path()。
     auto probe = [](fs::path p) -> fs::path {
         for (int i = 0; i < 5 && !p.empty(); ++i, p = p.parent_path()) {
             if (mc263::fsx::isFile(p / "Makefile") &&
-                mc263::fsx::isFile(p / "src/build_263.cpp")) return p;
+                (mc263::fsx::isFile(p / "src/mc263_qt.cpp") ||
+                 mc263::fsx::isFile(p / "include/launcher_core.hpp")))
+                return p;
         }
         return {};
     };
@@ -98,27 +103,23 @@ inline Policy policyFromEnv(const char* argv0 = nullptr) {
     return p;
 }
 
-struct Result {
-    bool ok = false;
-    std::string reason;
-    fs::path resolved;
-};
-
-inline Result checkWrite(const fs::path& target, const Policy& pol) {
+// 校验写入目标：成功返回规范化后的绝对路径，失败返回面向用户的原因。
+// （旧结构体 safe::Result 与 mc263::Result 重名，已删除。）
+[[nodiscard]] inline mc263::Result<fs::path> checkWrite(const fs::path& target, const Policy& pol) {
     fs::path abs = normalize(target);
     fs::path root = normalize(pol.sandboxRoot);
     if (isCritical(root))
-        return {false, "沙箱根目录本身是系统敏感路径: " + root.string(), abs};
-    if (isUnder(abs, root)) return {true, "", abs};
+        return mc263::fail("沙箱根目录本身是系统敏感路径: " + root.string());
+    if (isUnder(abs, root)) return abs;
     for (const auto& extra : pol.extraRoots)
-        if (isUnder(abs, normalize(extra))) return {true, "", abs};
+        if (isUnder(abs, normalize(extra))) return abs;
     if (isBlocked(abs))
-        return {false, "拒绝写入受保护目录: " + abs.string() +
-                           "（/、/home、/etc 等系统敏感路径一律禁用）", abs};
+        return mc263::fail("拒绝写入受保护目录: " + abs.string() +
+                           "（/、/home、/etc 等系统敏感路径一律禁用）");
     if (!pol.allowOutside)
-        return {false, "输出超出沙箱根目录 " + root.string() +
-                           "；可设置 MC263_SANDBOX_ROOT 或 MC263_ALLOW_OUTSIDE=1", abs};
-    return {true, "", abs};
+        return mc263::fail("输出超出沙箱根目录 " + root.string() +
+                           "；可设置 MC263_SANDBOX_ROOT 或 MC263_ALLOW_OUTSIDE=1");
+    return abs;
 }
 
 inline std::string describe(const Policy& p) {

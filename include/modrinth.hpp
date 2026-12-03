@@ -77,61 +77,53 @@ inline std::string urlEncode(const std::string& s) {
     return out;
 }
 
-static inline std::string field(const JValue& o, const char* k) {
-    const JValue* v = o.find(k);
-    return (v && v->isString()) ? v->str() : std::string();
-}
-
-inline bool parseSearch(const std::string& text, std::vector<Hit>& out, std::string& err) {
-    out.clear();
-    if (text.empty()) { err = "响应为空"; return false; }
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return false;
-    const JValue* hits = j.find("hits");
-    if (!hits || !hits->isArray()) { err = "响应里没有 hits 数组"; return false; }
+[[nodiscard]] inline Result<std::vector<Hit>> parseSearch(std::string_view text) {
+    if (text.empty()) return mc263::fail("响应为空");
+    auto jr = mc263::parseJson(text);
+    if (!jr) return mc263::fail(jr.error());
+    const JValue* hits = jr->find("hits");
+    if (!hits || !hits->isArray()) return mc263::fail("响应里没有 hits 数组");
+    std::vector<Hit> out;
     for (const JValue& h : hits->array()) {
         Hit x;
-        x.id = field(h, "project_id");
-        if (x.id.empty()) x.id = field(h, "slug");
-        x.title = field(h, "title");
-        x.author = field(h, "author");
-        x.description = field(h, "description");
-        if (const JValue* d = h.find("downloads")) x.downloads = static_cast<uint64_t>(d->number(0));
+        x.id = jstr(h, "project_id");
+        if (x.id.empty()) x.id = jstr(h, "slug");
+        x.title = jstr(h, "title");
+        x.author = jstr(h, "author");
+        x.description = jstr(h, "description");
+        x.downloads = static_cast<uint64_t>(jnum(h, "downloads", 0));
         if (!x.id.empty()) out.push_back(std::move(x));
     }
-    err.clear();
-    return true;
+    return out;
 }
 
 inline Version parseVersionObject(const JValue& v) {
     Version x;
-    x.id = field(v, "id");
-    x.projectId = field(v, "project_id");
-    x.name = field(v, "name");
-    x.number = field(v, "version_number");
-    x.versionType = field(v, "version_type");
-    if (const JValue* gv = v.find("game_versions"); gv && gv->isArray())
-        for (const JValue& s : gv->array()) if (s.isString()) x.gameVersions.push_back(s.str());
-    if (const JValue* ld = v.find("loaders"); ld && ld->isArray())
-        for (const JValue& s : ld->array()) if (s.isString()) x.loaders.push_back(s.str());
+    x.id = jstr(v, "id");
+    x.projectId = jstr(v, "project_id");
+    x.name = jstr(v, "name");
+    x.number = jstr(v, "version_number");
+    x.versionType = jstr(v, "version_type");
+    x.gameVersions = jstrings(v, "game_versions");
+    x.loaders = jstrings(v, "loaders");
     if (const JValue* fl = v.find("files"); fl && fl->isArray()) {
         for (const JValue& f : fl->array()) {
             File file;
-            file.url = field(f, "url");
-            file.filename = field(f, "filename");
-            if (const JValue* sz = f.find("size")) file.size = static_cast<uint64_t>(sz->number(0));
-            if (const JValue* pr = f.find("primary")) file.primary = pr->boolean(false);
-            if (const JValue* hs = f.find("hashes")) file.sha1 = field(*hs, "sha1");
+            file.url = jstr(f, "url");
+            file.filename = jstr(f, "filename");
+            file.size = static_cast<uint64_t>(jnum(f, "size", 0));
+            file.primary = jbool(f, "primary", false);
+            if (const JValue* hs = f.find("hashes")) file.sha1 = jstr(*hs, "sha1");
             if (!file.url.empty()) x.files.push_back(std::move(file));
         }
     }
     if (const JValue* dp = v.find("dependencies"); dp && dp->isArray()) {
         for (const JValue& d : dp->array()) {
             Dependency dep;
-            dep.projectId = field(d, "project_id");
-            dep.versionId = field(d, "version_id");
-            dep.fileName = field(d, "file_name");
-            dep.type = field(d, "dependency_type");
+            dep.projectId = jstr(d, "project_id");
+            dep.versionId = jstr(d, "version_id");
+            dep.fileName = jstr(d, "file_name");
+            dep.type = jstr(d, "dependency_type");
             if (dep.type.empty()) dep.type = "required";
             if (!dep.projectId.empty() || !dep.fileName.empty()) x.dependencies.push_back(std::move(dep));
         }
@@ -139,15 +131,15 @@ inline Version parseVersionObject(const JValue& v) {
     return x;
 }
 
-inline bool parseVersions(const std::string& text, std::vector<Version>& out, std::string& err) {
-    out.clear();
-    if (text.empty()) { err = "响应为空"; return false; }
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return false;
-    if (!j.isArray()) { err = "响应不是版本数组"; return false; }
-    for (const JValue& v : j.array()) out.push_back(parseVersionObject(v));
-    err.clear();
-    return true;
+[[nodiscard]] inline Result<std::vector<Version>> parseVersions(std::string_view text) {
+    if (text.empty()) return mc263::fail("响应为空");
+    auto jr = mc263::parseJson(text);
+    if (!jr) return mc263::fail(jr.error());
+    if (!jr->isArray()) return mc263::fail("响应不是版本数组");
+    std::vector<Version> out;
+    out.reserve(jr->array().size());
+    for (const JValue& v : jr->array()) out.push_back(parseVersionObject(v));
+    return out;
 }
 
 // 选主文件；没有 primary 标记就取第一个 .jar
@@ -158,82 +150,85 @@ inline const File* primaryFile(const Version& v) {
     return v.files.empty() ? nullptr : &v.files.front();
 }
 
-inline bool search(const std::string& query, const std::string& loader, const std::string& gameVersion,
-                   const std::string& sort, const fs::path& cacheDir,
-                   std::vector<Hit>& out, std::string& err,
-                   const std::string& projectType = "mod") {
-    std::string facets = "[[\"project_type:" + projectType + "\"]";
+[[nodiscard]] inline Result<std::vector<Hit>> search(std::string_view query, std::string_view loader,
+                                                    std::string_view gameVersion, std::string_view sort,
+                                                    const fs::path& cacheDir,
+                                                    std::string_view projectType = "mod") {
+    std::string facets = "[[\"project_type:" + std::string(projectType) + "\"]";
     // 资源包 / 光影没有加载器分类；只有 Mod 才加 categories 过滤
     if (projectType == "mod") {
         // Quilt 强兼容 Fabric：选 Quilt 时把 fabric 类目也带上（内层数组 = OR）
         if (loader == "quilt") facets += ",[\"categories:quilt\",\"categories:fabric\"]";
-        else if (!loader.empty()) facets += ",[\"categories:" + loader + "\"]";
+        else if (!loader.empty()) facets += ",[\"categories:" + std::string(loader) + "\"]";
     }
-    if (!gameVersion.empty()) facets += ",[\"versions:" + gameVersion + "\"]";
+    if (!gameVersion.empty()) facets += ",[\"versions:" + std::string(gameVersion) + "\"]";
     facets += "]";
-    const std::string index = sort.empty() ? "downloads" : sort;
+    const std::string index = sort.empty() ? "downloads" : std::string(sort);
     const std::string url = "https://api.modrinth.com/v2/search?limit=20&index=" + index +
-                            "&query=" + urlEncode(query) + "&facets=" + urlEncode(facets);
-    std::string text;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return false;
-    return parseSearch(text, out, err);
+                            "&query=" + urlEncode(std::string(query)) + "&facets=" + urlEncode(facets);
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    return parseSearch(*text);
 }
 
-inline bool versions(const std::string& project, const std::string& loader, const std::string& gameVersion,
-                     const fs::path& cacheDir, std::vector<Version>& out, std::string& err) {
-    std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(project) + "/version";
+[[nodiscard]] inline Result<std::vector<Version>> versions(std::string_view project,
+                                                          std::string_view loader,
+                                                          std::string_view gameVersion,
+                                                          const fs::path& cacheDir) {
+    std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(std::string(project)) + "/version";
     std::string sep = "?";
     if (!loader.empty()) {
         const std::string arr = loader == "quilt" ? "[\"quilt\",\"fabric\"]"
-                                                  : "[\"" + loader + "\"]";
+                                                  : "[\"" + std::string(loader) + "\"]";
         url += sep + "loaders=" + urlEncode(arr);
         sep = "&";
     }
-    if (!gameVersion.empty()) url += sep + "game_versions=" + urlEncode("[\"" + gameVersion + "\"]");
-    std::string text;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return false;
-    return parseVersions(text, out, err);
+    if (!gameVersion.empty())
+        url += sep + "game_versions=" + urlEncode("[\"" + std::string(gameVersion) + "\"]");
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    return parseVersions(*text);
 }
 
-inline bool project(const std::string& idOrSlug, const fs::path& cacheDir, Project& out, std::string& err) {
-    const std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(idOrSlug);
-    std::string text;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return false;
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return false;
-    out = Project{};
-    out.id = field(j, "id");
-    out.slug = field(j, "slug");
-    out.title = field(j, "title");
-    out.projectType = field(j, "project_type");
-    if (out.title.empty()) { err = "项目不存在或 API 拒绝访问"; return false; }
-    return true;
+[[nodiscard]] inline Result<Project> project(std::string_view idOrSlug, const fs::path& cacheDir) {
+    const std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(std::string(idOrSlug));
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return mc263::fail(jr.error());
+    Project out;
+    out.id = jstr(*jr, "id");
+    out.slug = jstr(*jr, "slug");
+    out.title = jstr(*jr, "title");
+    out.projectType = jstr(*jr, "project_type");
+    if (out.title.empty()) return mc263::fail("项目不存在或 API 拒绝访问");
+    return out;
 }
 
 // 用文件 SHA1 反查它属于哪个版本（Modrinth 的 /version_file 端点）。
 // 更新检查的第一步：本地 jar → 版本 → project → 该 project 的最新兼容版本。
-inline bool versionByHash(const std::string& sha1, const fs::path& cacheDir, Version& out,
-                          std::string& err) {
-    if (sha1.empty()) { err = "SHA1 为空"; return false; }
-    const std::string url = "https://api.modrinth.com/v2/version_file/" + sha1 + "?algorithm=sha1";
-    std::string text;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return false;
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return false;
-    out = parseVersionObject(j);
-    if (out.id.empty()) { err = "这个文件不在 Modrinth 上（或版本已被删除）"; return false; }
-    return true;
+[[nodiscard]] inline Result<Version> versionByHash(std::string_view sha1, const fs::path& cacheDir) {
+    if (sha1.empty()) return mc263::fail("SHA1 为空");
+    const std::string url =
+        "https://api.modrinth.com/v2/version_file/" + std::string(sha1) + "?algorithm=sha1";
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return mc263::fail(jr.error());
+    Version out = parseVersionObject(*jr);
+    if (out.id.empty()) return mc263::fail("这个文件不在 Modrinth 上（或版本已被删除）");
+    return out;
 }
 
-inline bool versionById(const std::string& versionId, const fs::path& cacheDir, Version& out, std::string& err) {
-    const std::string url = "https://api.modrinth.com/v2/version/" + urlEncode(versionId);
-    std::string text;
-    if (!mc263::dl::fetchText(url, "", cacheDir, 25, text, err)) return false;
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return false;
-    out = parseVersionObject(j);
-    if (out.id.empty()) { err = "版本不存在"; return false; }
-    return true;
+[[nodiscard]] inline Result<Version> versionById(std::string_view versionId, const fs::path& cacheDir) {
+    const std::string url = "https://api.modrinth.com/v2/version/" + urlEncode(std::string(versionId));
+    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc263::fail(text.error());
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return mc263::fail(jr.error());
+    Version out = parseVersionObject(*jr);
+    if (out.id.empty()) return mc263::fail("版本不存在");
+    return out;
 }
 
 inline std::string projectUrl(const Project& p) {
@@ -261,10 +256,10 @@ struct DepPlan {
 
 // 广度优先把 required 前置补齐（optional / embedded / incompatible 跳过），最多 6 层。
 // 拿不到项目信息、没有适配版本或没有主文件的，归到 manual 里，由界面提示手动下载。
-inline bool resolveDependencies(const Version& root, const std::string& loader,
-                                const std::string& gameVersion, const fs::path& cacheDir,
-                                DepPlan& plan, std::string& err) {
-    plan = DepPlan{};
+[[nodiscard]] inline Result<DepPlan> resolveDependencies(const Version& root, std::string_view loader,
+                                                        std::string_view gameVersion,
+                                                        const fs::path& cacheDir) {
+    DepPlan plan;
     std::vector<Dependency> queue = root.dependencies;
     std::set<std::string> seen;
     for (int depth = 0; depth < 6 && !queue.empty(); ++depth) {
@@ -285,11 +280,9 @@ inline bool resolveDependencies(const Version& root, const std::string& loader,
                 continue;
             }
 
-            Project p;
-            std::string perr;
-            if (project(d.projectId, cacheDir, p, perr)) {
-                item.title = p.title;
-                item.url = projectUrl(p);
+            if (auto p = project(d.projectId, cacheDir); p) {
+                item.title = p->title;
+                item.url = projectUrl(*p);
             } else {
                 item.title = d.projectId;
                 item.url = "https://modrinth.com/mod/" + d.projectId;
@@ -298,25 +291,29 @@ inline bool resolveDependencies(const Version& root, const std::string& loader,
             Version v;
             std::string verr;
             bool got = false;
-            if (!d.versionId.empty()) got = versionById(d.versionId, cacheDir, v, verr);
+            if (!d.versionId.empty()) {
+                auto byId = versionById(d.versionId, cacheDir);
+                if (byId) { v = std::move(*byId); got = true; }
+                else verr = byId.error();
+            }
             if (!got) {
-                std::vector<Version> list;
-                std::string lerr;
-                if (versions(d.projectId, loader, gameVersion, cacheDir, list, lerr) && !list.empty()) {
+                auto list = versions(d.projectId, loader, gameVersion, cacheDir);
+                if (list && !list->empty()) {
                     // 前置优先装正式版（Sodium 一类附加 Mod 对 Beta 的支持不一定齐全）
-                    const auto rel = std::find_if(list.begin(), list.end(), [](const Version& x) {
+                    const auto rel = std::find_if(list->begin(), list->end(), [](const Version& x) {
                         return x.versionType.empty() || x.versionType == "release";
                     });
-                    v = rel != list.end() ? *rel : list.front();
+                    v = rel != list->end() ? *rel : list->front();
                     got = true;
                 } else if (verr.empty()) {
-                    verr = lerr;
+                    verr = list.error();
                 }
             }
             const File* f = got ? primaryFile(v) : nullptr;
             if (!f) {
                 item.reason = got ? "没有可下载的主文件"
-                                  : "没有适配 " + gameVersion + "/" + loader + " 的版本";
+                                  : "没有适配 " + std::string(gameVersion) + "/" + std::string(loader) +
+                                        " 的版本";
                 plan.manual.push_back(std::move(item));
                 continue;
             }
@@ -331,8 +328,7 @@ inline bool resolveDependencies(const Version& root, const std::string& loader,
         }
         queue.swap(next);
     }
-    err.clear();
-    return true;
+    return plan;
 }
 
 }  // namespace mc263::modrinth

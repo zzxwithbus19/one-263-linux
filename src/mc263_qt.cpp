@@ -12,6 +12,10 @@
 #include "launcher_core.hpp"
 #include "modrinth.hpp"
 
+#include <format>
+#include <print>
+#include <stop_token>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -553,17 +557,15 @@ public:
         }
         dataRoot_ = root;   // 可写的数据根：应用目录，或只读安装时的 XDG 数据目录
         layout_ = core::Layout::at(root);
-        std::string err;
-        cfg_.load(layout_.configFile, err);  // 配置路径只跟应用目录有关，可以先读
+        (void)cfg_.load(layout_.configFile);  // 配置路径只跟应用目录有关，可以先读（缺失=首次运行）
         // 配置里存过游戏目录：能写且过守卫才用，否则回退到默认的 <应用目录>/minecraft
         if (!cfg_.gameDir.empty()) {
             core::Layout cand = core::Layout::at(dataRoot_, cfg_.gameDir);
-            std::string gerr;
-            if (cand.writable(gerr)) layout_ = cand;
+            if (cand.writable()) layout_ = cand;
             else cfg_.gameDir.clear();
         }
-        if (!layout_.ensure(err)) {
-            QMessageBox::critical(this, "路径被拒绝", QString::fromStdString(err));
+        if (auto r = layout_.ensure(); !r) {
+            QMessageBox::critical(this, "路径被拒绝", QString::fromStdString(r.error()));
         }
         // 启动器自己崩掉时把调用栈写进 note/，下次启动能看到
         {
@@ -571,7 +573,10 @@ public:
             std::error_code nec;
             std::filesystem::create_directories(noteDir, nec);
             const auto cp = noteDir / ("launcher-crash-" + core::trashStamp() + ".log");
-            std::snprintf(g_crashLogPath, sizeof g_crashLogPath, "%s", cp.c_str());
+            // 启动阶段格式化进固定缓冲区；崩溃处理器只读这块内存，不做任何分配
+            const auto n = std::format_to_n(g_crashLogPath, sizeof g_crashLogPath - 1, "{}",
+                                           cp.string());
+            *n.out = '\0';
         }
         defaultPalette_ = qApp->palette();
         requiredJava_ = core::requiredJavaMajor(layout_, cfg_.version);
@@ -715,9 +720,9 @@ protected:
 
     void closeEvent(QCloseEvent* ev) override {
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
-        if (downloadCancel_) downloadCancel_->store(true);
+        if (auto r = cfg_.save(layout_.configFile); !r)
+            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(r.error()), 8000);
+        downloadStop_.request_stop();
         if (launchProc_ && launchProc_->state() != QProcess::NotRunning) launchProc_->terminate();
         QMainWindow::closeEvent(ev);
     }
@@ -872,8 +877,7 @@ private:
             QString p = QFileDialog::getOpenFileName(this, "选择 java 可执行文件", "/usr/bin");
             if (p.isEmpty()) return;
             cfg_.javaPath = p.toStdString();
-            std::string err;
-            cfg_.save(layout_.configFile, err);
+            (void)cfg_.save(layout_.configFile);
             gateStatus_->setText("正在检测 " + p + " …");
             refreshJava();
         });
@@ -1164,11 +1168,9 @@ private:
         v->addWidget(downloadLog_, 1);
         connect(downloadBtn_, &QPushButton::clicked, this, &LauncherWindow::startDownload);
         connect(cancelBtn_, &QPushButton::clicked, this, [this] {
-            if (downloadCancel_) {
-                downloadCancel_->store(true);
-                downloadLabel_->setText("正在取消...");
-                cancelBtn_->setEnabled(false);
-            }
+            downloadStop_.request_stop();   // 取消信号直接进 std::stop_token
+            downloadLabel_->setText("正在取消...");
+            cancelBtn_->setEnabled(false);
         });
         connect(clearCacheBtn_, &QPushButton::clicked, this, &LauncherWindow::clearDownloadCache);
         connect(verifyBtn, &QPushButton::clicked, this, &LauncherWindow::verifyInstalled);
@@ -1446,10 +1448,12 @@ private:
         const auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, q, key, loader, ver, cache] {
-            std::vector<mc263::modrinth::Hit> hits;
-            std::string err;
-            const bool ok = mc263::modrinth::search(q.toStdString(), loader.toStdString(),
-                                                    ver.toStdString(), "downloads", cache, hits, err);
+            auto res = mc263::modrinth::search(q.toStdString(), loader.toStdString(),
+                                              ver.toStdString(), "downloads", cache);
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<mc263::modrinth::Hit> hits =
+                res ? std::move(*res) : std::vector<mc263::modrinth::Hit>{};
             QStringList items;
             if (ok) {
                 for (const auto& h : hits) {
@@ -1497,23 +1501,25 @@ private:
         const auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, q, loader, ver, sort, cache, type] {
-            std::vector<mc263::modrinth::Hit> hits;
-            std::string err;
-            const bool ok = mc263::modrinth::search(q.toStdString(), loader, ver, sort, cache, hits,
-                                                    err, type.toStdString());
+            auto res = mc263::modrinth::search(q.toStdString(), loader, ver, sort, cache,
+                                              type.toStdString());
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<mc263::modrinth::Hit> hits =
+                res ? std::move(*res) : std::vector<mc263::modrinth::Hit>{};
             QMetaObject::invokeMethod(qApp, [guard, ok, err, hits, type] {
                 if (guard) guard->applyModHits(ok, err, hits, type);
             }, Qt::QueuedConnection);
         }).detach();
     }
 
-    void applyModHits(bool ok, const std::string& err,
+    void applyModHits(bool ok, const std::string& why,
                       const std::vector<mc263::modrinth::Hit>& hits, const QString& type) {
         modSearchBtn_->setEnabled(true);
         if (type != modContentType()) return;
         modTable_->setRowCount(0);
         if (!ok) {
-            modState_->setText("搜索失败：" + QString::fromStdString(err));
+            modState_->setText("搜索失败：" + QString::fromStdString(why));
             return;
         }
         for (const auto& h : hits) {
@@ -1559,10 +1565,11 @@ private:
         const auto mods = currentModsDir();  // 版本隔离：mods 跟着下拉框选的版本走
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, project, loader, ver, cache, mods, title] {
-            std::vector<mc263::modrinth::Version> list;
-            std::string err;
-            if (!mc263::modrinth::versions(project, loader, ver, cache, list, err)) {
-                const QString msg = "查版本失败：" + QString::fromStdString(err);
+            auto listRes = mc263::modrinth::versions(project, loader, ver, cache);
+            std::vector<mc263::modrinth::Version> list =
+                listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+            if (!listRes) {
+                const QString msg = "查版本失败：" + QString::fromStdString(listRes.error());
                 QMetaObject::invokeMethod(qApp, [guard, msg, title] {
                     if (!guard) return;
                     guard->modInstallBtn_->setEnabled(true);
@@ -1745,14 +1752,11 @@ private:
                     if (!name.contains(slugQ, Qt::CaseInsensitive)) continue;
                     const QString key = QString::fromStdString(e.path.string());
                     if (!fileProject.contains(key)) {
-                        std::string ierr;
-                        const std::string sha = mc263::dl::Sha1::ofFile(e.path, ierr);
+                        auto sha = mc263::dl::Sha1::ofFile(e.path);
                         QString pid;
-                        if (ierr.empty()) {
-                            mc263::modrinth::Version iv;
-                            std::string verr;
-                            if (mc263::modrinth::versionByHash(sha, cache, iv, verr))
-                                pid = QString::fromStdString(iv.projectId);
+                        if (sha) {
+                            if (auto iv = mc263::modrinth::versionByHash(*sha, cache))
+                                pid = QString::fromStdString(iv->projectId);
                         }
                         fileProject.insert(key, pid);
                     }
@@ -1772,9 +1776,9 @@ private:
                     continue;
                 }
                 if (!seen.insert(d.projectId).second) continue;
-                mc263::modrinth::Project p;
-                std::string perr;
-                const bool gotProject = mc263::modrinth::project(d.projectId, cache, p, perr);
+                auto pRes = mc263::modrinth::project(d.projectId, cache);
+                const mc263::modrinth::Project p = pRes ? *pRes : mc263::modrinth::Project{};
+                const bool gotProject = pRes.has_value();
                 DepChoice ch;
                 ch.projectId = d.projectId;
                 ch.preferredVersionId = d.versionId;
@@ -1782,9 +1786,11 @@ private:
                     gotProject && !p.title.empty() ? p.title : d.projectId);
                 // 已安装在当前版本 mods/ 里的前置不再要求选择/重复下载
                 if (depInstalled(d.projectId, gotProject ? p.slug : std::string())) continue;
-                std::vector<mc263::modrinth::Version> list;
-                std::string lerr;
-                if (!mc263::modrinth::versions(d.projectId, loader, ver, cache, list, lerr)) {
+                auto listRes = mc263::modrinth::versions(d.projectId, loader, ver, cache);
+                std::vector<mc263::modrinth::Version> list =
+                    listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+                if (!listRes) {
+                    const std::string& lerr = listRes.error();
                     mc263::modrinth::DepItem item;
                     item.projectId = d.projectId;
                     item.title = ch.title.toStdString();
@@ -1960,13 +1966,12 @@ private:
                 item.file = *f;
                 plan.resolved.push_back(std::move(item));
             }
-            std::string err;
             for (const auto& sd : selected) {
-                mc263::modrinth::DepPlan sub;
-                mc263::modrinth::resolveDependencies(sd.version, loader, ver, cache, sub, err);
-                for (auto& x : sub.resolved)
+                auto subRes = mc263::modrinth::resolveDependencies(sd.version, loader, ver, cache);
+                if (!subRes) continue;
+                for (auto& x : subRes->resolved)
                     if (seen.insert(x.projectId).second) plan.resolved.push_back(std::move(x));
-                for (const auto& x : sub.manual) addManual(x);
+                for (const auto& x : subRes->manual) addManual(x);
             }
             for (const auto& x : manual) addManual(x);
             QMetaObject::invokeMethod(qApp, [guard, root, plan, mods, title] {
@@ -1989,9 +1994,11 @@ private:
         const auto dest = base / (type == "shader" ? "shaderpacks" : "resourcepacks");
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, project, ver, cache, dest, title] {
-            std::vector<mc263::modrinth::Version> list;
-            std::string err;
-            if (!mc263::modrinth::versions(project, "", ver, cache, list, err)) {
+            auto listRes = mc263::modrinth::versions(project, "", ver, cache);
+            std::vector<mc263::modrinth::Version> list =
+                listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+            if (!listRes) {
+                const std::string err = listRes.error();
                 QMetaObject::invokeMethod(qApp, [guard, err] {
                     if (!guard) return;
                     guard->modInstallBtn_->setEnabled(true);
@@ -2018,9 +2025,10 @@ private:
             std::error_code ec;
             std::filesystem::create_directories(dest, ec);
             mc263::dl::Task task{f->url, dest / f->filename, f->sha1, 0644, f->filename};
-            std::string derr;
-            bool cached = false;
-            const bool ok = mc263::dl::fetchOne(task, "", 180, true, derr, cached);
+            const auto outcome = mc263::dl::fetchOne(task, "", 180, true);
+            const bool ok = outcome.has_value();
+            const bool cached = outcome && outcome->cached;
+            const std::string derr = outcome ? std::string{} : outcome.error().message;
             const QString fileName = QString::fromStdString(f->filename);
             QMetaObject::invokeMethod(qApp, [guard, ok, derr, fileName, cached, title] {
                 if (!guard) return;
@@ -2112,17 +2120,17 @@ private:
             QStringList lines;
             int failed = 0;
             for (const auto& it : items) {
-                std::string err;
-                bool cached = false;
                 mc263::dl::Task t{it.file.url, mods / it.file.filename, it.file.sha1, 0644,
                                   it.file.filename};
-                if (mc263::dl::fetchOne(t, "", 180, true, err, cached)) {
+                const auto outcome = mc263::dl::fetchOne(t, "", 180, true);
+                if (outcome) {
                     lines << QString("  %1%2").arg(QString::fromStdString(it.file.filename),
-                                                   cached ? "（已存在，跳过）" : "");
+                                                   outcome->cached ? "（已存在，跳过）" : "");
                 } else {
                     ++failed;
-                    lines << QString("  %1 失败：%2").arg(QString::fromStdString(it.file.filename),
-                                                          QString::fromStdString(err));
+                    lines << QString("  %1 失败：%2").arg(
+                        QString::fromStdString(it.file.filename),
+                        QString::fromStdString(outcome.error().message));
                 }
             }
             lines += manualNotes;
@@ -2182,12 +2190,10 @@ private:
             auto* stateItem = instModTable_->item(idx.row(), 1);
             if (!nameItem) continue;
             const bool enabled = stateItem && stateItem->text() == "启用";
-            std::string err;
-            if (core::setEntryEnabled(std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                                      !enabled, err))
-                ++changed;
-            else
-                modLog_->appendPlainText("切换失败：" + QString::fromStdString(err));
+            const auto r = core::setEntryEnabled(
+                std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()), !enabled);
+            if (r) ++changed;
+            else modLog_->appendPlainText("切换失败：" + QString::fromStdString(r.error()));
         }
         refreshInstalledMods();
         instModState_->setText(QString("已切换 %1 个（.disabled 后缀 = 游戏不加载）").arg(changed));
@@ -2206,13 +2212,11 @@ private:
         for (const auto& idx : rows) {
             auto* nameItem = instModTable_->item(idx.row(), 0);
             if (!nameItem) continue;
-            std::string err;
-            std::filesystem::path moved;
-            if (core::moveToTrash(std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                                  core::trashRoot(layout_), moved, err))
-                ++removed;
-            else
-                modLog_->appendPlainText("删除失败：" + QString::fromStdString(err));
+            const auto r = core::moveToTrash(
+                std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
+                core::trashRoot(layout_));
+            if (r) ++removed;
+            else modLog_->appendPlainText("删除失败：" + QString::fromStdString(r.error()));
         }
         refreshInstalledMods();
         instModState_->setText(QString("已移到回收站 %1 个（资源页「回收站」可恢复）").arg(removed));
@@ -2236,30 +2240,32 @@ private:
             for (const auto& e : entries) {
                 if (e.isDir) continue;
                 const QString name = QString::fromStdString(e.name);
-                std::string err;
-                const std::string sha = mc263::dl::Sha1::ofFile(e.path, err);
-                if (!err.empty()) { ++failed; lines << name + "  读文件失败"; continue; }
-                mc263::modrinth::Version cur;
-                if (!mc263::modrinth::versionByHash(sha, cache, cur, err)) {
+                auto sha = mc263::dl::Sha1::ofFile(e.path);
+                if (!sha) { ++failed; lines << name + "  读文件失败"; continue; }
+                auto curRes = mc263::modrinth::versionByHash(*sha, cache);
+                if (!curRes) {
                     ++skipped; lines << name + "  不在 Modrinth 上，跳过"; continue;
                 }
-                std::vector<mc263::modrinth::Version> list;
-                if (!mc263::modrinth::versions(cur.projectId, loader, ver, cache, list, err) || list.empty()) {
+                mc263::modrinth::Version cur = std::move(*curRes);
+                auto listRes = mc263::modrinth::versions(cur.projectId, loader, ver, cache);
+                std::vector<mc263::modrinth::Version> list =
+                    listRes ? std::move(*listRes) : std::vector<mc263::modrinth::Version>{};
+                if (!listRes || list.empty()) {
                     ++skipped; lines << name + "  没有适配 " + QString::fromStdString(ver) + " 的版本，跳过"; continue;
                 }
                 if (list.front().id == cur.id) { ++skipped; lines << name + "  已是最新"; continue; }
                 const auto* f = mc263::modrinth::primaryFile(list.front());
                 if (!f) { ++skipped; lines << name + "  新版本没有主文件"; continue; }
                 mc263::dl::Task t{f->url, dir / f->filename, f->sha1, 0644, f->filename};
-                bool cached = false;
-                if (mc263::dl::fetchOne(t, "", 180, true, err, cached)) {
+                const auto outcome = mc263::dl::fetchOne(t, "", 180, true);
+                if (outcome) {
                     std::error_code rec;
                     std::filesystem::remove(e.path, rec);
                     ++updated;
                     lines << name + "  → " + QString::fromStdString(f->filename);
                 } else {
                     ++failed;
-                    lines << name + "  下载失败：" + QString::fromStdString(err);
+                    lines << name + "  下载失败：" + QString::fromStdString(outcome.error().message);
                 }
             }
             QMetaObject::invokeMethod(qApp, [guard, lines, updated, skipped, failed] {
@@ -2799,10 +2805,9 @@ private:
                 auto* st = t->item(idx.row(), 1);
                 if (!nameItem) continue;
                 const bool enabled = st && st->text() == "启用";
-                std::string err;
                 if (core::setEntryEnabled(
                         std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString()),
-                        !enabled, err))
+                        !enabled))
                     ++changed;
             }
             refreshResources();
@@ -2835,12 +2840,9 @@ private:
                         break;
                     }
                 } else {
-                    std::string err;
-                    std::filesystem::path moved;
-                    if (core::moveToTrash(p, core::trashRoot(layout_), moved, err))
-                        ++done;
-                    else
-                        resState_->setText("删除失败：" + QString::fromStdString(err));
+                    const auto r = core::moveToTrash(p, core::trashRoot(layout_));
+                    if (r) ++done;
+                    else resState_->setText("删除失败：" + QString::fromStdString(r.error()));
                 }
             }
             refreshResources();
@@ -2864,9 +2866,9 @@ private:
                 const auto p = std::filesystem::path(nameItem->data(Qt::UserRole).toString().toStdString());
                 for (const auto& it : items) {
                     if (it.payload != p) continue;
-                    std::string err;
-                    if (core::restoreTrash(it, err)) ++done;
-                    else lastErr = QString::fromStdString(err);
+                    const auto r = core::restoreTrash(it);
+                    if (r) ++done;
+                    else lastErr = QString::fromStdString(r.error());
                     break;
                 }
             }
@@ -2959,22 +2961,24 @@ private:
         auto cache = layout_.configDir / "cache";
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, loader, cache] {
-            std::vector<core::LoaderVersion> list;
-            std::string err;
-            const bool ok = core::loaderVersions(loader, cache, list, err);
+            auto res = core::loaderVersions(loader, cache);
+            const bool ok = res.has_value();
+            const std::string err = res ? std::string{} : res.error();
+            const std::vector<core::LoaderVersion> list =
+                res ? std::move(*res) : std::vector<core::LoaderVersion>{};
             QMetaObject::invokeMethod(qApp, [guard, ok, err, list, loader] {
                 if (guard) guard->applyLoaderVersions(ok, err, list, loader);
             }, Qt::QueuedConnection);
         }).detach();
     }
 
-    void applyLoaderVersions(bool ok, const std::string& err,
+    void applyLoaderVersions(bool ok, const std::string& why,
                              const std::vector<core::LoaderVersion>& list,
                              const std::string& loader) {
         loaderVerCombo_->clear();
         loaderVerCombo_->setEnabled(false);
         if (!ok || list.empty()) {
-            loaderState_->setText("获取失败：" + QString::fromStdString(err));
+            loaderState_->setText("获取失败：" + QString::fromStdString(why));
             return;
         }
         int latestIdx = -1;
@@ -3032,8 +3036,9 @@ private:
                                   : "安装中…（会下载加载器依赖）");
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, c, loader, lv, autoUpdate]() mutable {
-            std::string err;
-            const bool ok = core::installLoader(l, c, loader, lv, nullptr, err);
+            const auto st = core::installLoader(l, c, loader, lv);
+            const bool ok = st.has_value();
+            const std::string err = st ? std::string{} : st.error();
             QMetaObject::invokeMethod(qApp, [guard, ok, err, c, loader, lv, autoUpdate] {
                 if (!guard) return;
                 guard->loaderAutoUpdating_ = false;
@@ -3046,8 +3051,7 @@ private:
                     return;
                 }
                 guard->cfg_ = c;
-                std::string serr;
-                guard->cfg_.save(guard->layout_.configFile, serr);
+                (void)guard->cfg_.save(guard->layout_.configFile);
                 if (guard->launchVersion_)
                     guard->launchVersion_->setCurrentText(
                         QString::fromStdString(core::versionDirName(c)));
@@ -3335,10 +3339,10 @@ private:
         theme_ = th;
         if (roundedCorners_) update();   // 背景是自绘的，换色后要重画
         if (qEnvironmentVariableIntValue("MC263_DEBUG_THEME") == 1)
-            std::fprintf(stderr, "mc263-qt: 配色=%s 色板=%s window=%s accent=%s\n",
-                         cfg_.themeSource.c_str(),
-                         m3_.valid() ? m3_.path.c_str() : "(系统调色板)",
-                         th.window.toUtf8().constData(), th.accent.toUtf8().constData());
+            std::println(stderr, "mc263-qt: 配色={} 色板={} window={} accent={}",
+                         cfg_.themeSource,
+                         m3_.valid() ? m3_.path : std::string("(系统调色板)"),
+                         th.window.toStdString(), th.accent.toStdString());
         const QString chevron = makeChevron(QString::fromStdString(layout_.configDir.string()),
                                             QColor(th.muted));
         qApp->setStyleSheet(buildStyleSheet(th, chevron));
@@ -3445,8 +3449,7 @@ private:
         }
         // 兜底：万一哪条路径又把沙箱根搞坏了，宁可退回数据根，也别让启动时报
         // "拒绝写入受保护目录" 这种用户完全没法处理的错。
-        std::string lerr;
-        if (!layout_.writable(lerr)) layout_ = core::Layout::at(dataRoot_);
+        if (!layout_.writable()) layout_ = core::Layout::at(dataRoot_);
     }
 
     // ---- 自动保存：任何设置改动 400ms 后写盘，不需要「保存」按钮 ----
@@ -3489,9 +3492,8 @@ private:
     void saveConfigQuietly() {
         if (loadingConfig_) return;
         collectUiToConfig();
-        std::string err;
-        if (!cfg_.save(layout_.configFile, err)) {
-            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(err), 8000);
+        if (auto r = cfg_.save(layout_.configFile); !r) {
+            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(r.error()), 8000);
             return;
         }
         statusBar()->showMessage("已自动保存 " + QTime::currentTime().toString("HH:mm:ss") +
@@ -3517,8 +3519,9 @@ private:
         const std::string mirror = cfg_.mirror;
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, mirror] {
-            std::string err;
-            const std::string id = core::latestSnapshot(mirror, l.configDir / "cache", err);
+            auto snap = core::latestSnapshot(mirror, l.configDir / "cache");
+            const std::string id = snap ? *snap : std::string{};
+            const std::string err = snap ? std::string{} : snap.error();
             QMetaObject::invokeMethod(qApp, [guard, id, err] {
                 if (!guard) return;
                 if (id.empty()) {
@@ -3539,8 +3542,10 @@ private:
         const bool snapshots = snapCheck_ && snapCheck_->isChecked();
         QPointer<LauncherWindow> guard(this);
         std::thread([guard, l, mirror, snapshots] {
-            std::string err;
-            auto vers = core::onlineVersions(mirror, l.configDir / "cache", snapshots, 0, err);
+            auto res = core::onlineVersions(mirror, l.configDir / "cache", snapshots, 0);
+            const std::vector<std::string> vers =
+                res ? std::move(*res) : std::vector<std::string>{};
+            const std::string err = res ? std::string{} : res.error();
             QMetaObject::invokeMethod(qApp, [guard, vers, err] {
                 if (guard) guard->applyOnlineVersions(vers, QString::fromStdString(err));
             }, Qt::QueuedConnection);
@@ -3613,8 +3618,7 @@ private:
             return;
         }
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
+        (void)cfg_.save(layout_.configFile);
         core::Config job = cfg_;
         job.version = downloadVersion_->currentText().toStdString();
         downloadLog_->clear();
@@ -3629,8 +3633,7 @@ private:
             return;
         }
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
+        (void)cfg_.save(layout_.configFile);
         const std::string ver = core::baseGameVersion(downloadVersion_->currentText().toStdString());
         if (!mc263::fsx::isFile(layout_.versionJson(ver))) {
             downloadLog_->clear();
@@ -3652,8 +3655,6 @@ private:
     // worker 线程只通过 queued 回调碰 UI；generation 用来丢弃取消后迟到的旧任务事件。
     void startDownloadJob(core::Config job, core::DownloadOptions opt, bool verifyMode) {
         const quint64 gen = ++downloadGeneration_;
-        auto token = std::make_shared<std::atomic_bool>(false);
-        downloadCancel_ = token;
         downloadRunning_ = true;
         downloadBtn_->setEnabled(false);
         cancelBtn_->setEnabled(true);
@@ -3661,7 +3662,8 @@ private:
         downloadLabel_->setText(verifyMode ? "校验中..." : "下载中...");
         const core::Layout l = layout_;
         QPointer<LauncherWindow> guard(this);
-        std::thread([guard, l, job, opt, token, gen, verifyMode] {
+        // 赋值 jthread 会先 join 上一轮（此刻上一轮已结束），不会并发
+        downloadThread_ = std::jthread([guard, l, job, opt, gen, verifyMode](std::stop_token st) {
             struct Throttle {
                 std::chrono::steady_clock::time_point last{};
                 std::string stage;
@@ -3681,8 +3683,7 @@ private:
             };
             core::DownloadResult res;
             try {
-                res = core::downloadAll(l, job, progress, opt,
-                    [token] { return token->load(); });
+                res = core::downloadAll(l, job, progress, opt, st);
             } catch (const std::exception& ex) {
                 res.error = std::string("下载线程异常: ") + ex.what();
             } catch (...) {
@@ -3691,7 +3692,7 @@ private:
             QMetaObject::invokeMethod(qApp, [guard, res, gen, verifyMode] {
                 if (guard) guard->finishDownloadJob(res, verifyMode, gen);
             }, Qt::QueuedConnection);
-        }).detach();
+        });
     }
 
     void applyDownloadProgress(const core::DownloadProgress& p) {
@@ -3723,7 +3724,6 @@ private:
     void finishDownloadJob(const core::DownloadResult& r, bool verifyMode, quint64 gen) {
         if (gen != downloadGeneration_) return;
         downloadRunning_ = false;
-        if (downloadCancel_) downloadCancel_.reset();
         downloadBtn_->setEnabled(true);
         cancelBtn_->setEnabled(false);
         downloadBar_->setRange(0, 1);
@@ -3756,12 +3756,12 @@ private:
 
     // 崩溃摘要预览：复制走剪贴板，完整内容留在 note/ 里
     void showCrashReport(const std::filesystem::path& path) {
-        std::string rerr;
-        const QString text = QString::fromStdString(mc263::fsx::readText(path, rerr));
-        if (!rerr.empty()) {
-            launchLog_->appendPlainText("读不了崩溃摘要：" + QString::fromStdString(rerr));
+        auto textRes = mc263::fsx::readText(path);
+        if (!textRes) {
+            launchLog_->appendPlainText("读不了崩溃摘要：" + QString::fromStdString(textRes.error()));
             return;
         }
+        const QString text = QString::fromStdString(*textRes);
         QDialog dlg(this);
         dlg.setWindowTitle("游戏异常退出");
         dlg.resize(780, 540);
@@ -3838,16 +3838,15 @@ private:
         QString langNotice;
         const std::string wantLang = core::effectiveGameLanguage(run);
         if (wantLang != run.appliedLanguage) {
-            std::string lerr;
-            if (core::applyGameLanguage(
-                    layout_.versionsDir / core::effectiveVersionId(layout_, cfg_), wantLang, lerr)) {
+            const auto langRes = core::applyGameLanguage(
+                layout_.versionsDir / core::effectiveVersionId(layout_, cfg_), wantLang);
+            if (langRes) {
                 vopt.appliedLanguage = wantLang;
                 cfg_.versionOptions[optId] = vopt;
-                std::string serr;
-                cfg_.save(layout_.configFile, serr);
+                (void)cfg_.save(layout_.configFile);
                 langNotice = "游戏语言 → " + QString::fromStdString(wantLang);
             } else {
-                langNotice = "写 options.txt 语言失败：" + QString::fromStdString(lerr);
+                langNotice = "写 options.txt 语言失败：" + QString::fromStdString(langRes.error());
             }
         }
         QString fallbackNotice;
@@ -3870,8 +3869,8 @@ private:
         // 日志落盘：<游戏目录>/note/launch-<版本>-<时间>.log，只留最近 10 个
         {
             const auto noteDir = layout_.gameDir / "note";
-            std::string lerr;
-            const auto logPath = core::newLogPath(noteDir, core::effectiveVersionId(layout_, cfg_), lerr);
+            const auto logRes = core::newLogPath(noteDir, core::effectiveVersionId(layout_, cfg_));
+            const std::filesystem::path logPath = logRes ? *logRes : std::filesystem::path{};
             if (!logPath.empty()) {
                 launchLogPath_ = logPath;
                 launchLogFile_.setFileName(QString::fromStdString(logPath.string()));
@@ -3918,13 +3917,14 @@ private:
                 launchLog_->appendPlainText(QString("已清理 %1 个旧日志（最多保留 10 个）").arg(removed));
             if (code == 0) return;
             // 非 0 退出当作崩溃：把本次日志、latest.log、hs_err、crash-report 拼成一份摘要
-            std::string cerr;
-            const auto report = core::collectCrashReport(layout_, core::effectiveVersionId(layout_, cfg_),
-                                                         launchLogPath_, code, cerr);
-            if (report.empty()) {
-                launchLog_->appendPlainText("生成崩溃摘要失败：" + QString::fromStdString(cerr));
+            const auto reportRes = core::collectCrashReport(
+                layout_, core::effectiveVersionId(layout_, cfg_), launchLogPath_, code);
+            if (!reportRes) {
+                launchLog_->appendPlainText("生成崩溃摘要失败：" +
+                                            QString::fromStdString(reportRes.error()));
                 return;
             }
+            const std::filesystem::path& report = *reportRes;
             launchLog_->appendPlainText("崩溃摘要：" + QString::fromStdString(report.string()));
             showCrashReport(report);
         });
@@ -3939,7 +3939,8 @@ private:
     int maxMemoryMb_ = 8192;
     bool downloadRunning_ = false;
     quint64 downloadGeneration_ = 0;
-    std::shared_ptr<std::atomic_bool> downloadCancel_;
+    std::jthread downloadThread_;      // 下载 worker：析构自动 request_stop + join
+    std::stop_source downloadStop_;    // 取消信号源
     QProcess* launchProc_ = nullptr;
     QTabBar* nav_ = nullptr;
     QPointer<QWidget> fadeOverlay_;
@@ -4079,18 +4080,18 @@ int main(int argc, char** argv) {
     // 缺插件时回退 xcb（XWayland），两者都没有则直接给出安装提示后退出。
     const core::PlatformPick pick = preparePlatform();
     if (pick.fatal) {
-        std::fprintf(stderr,
-                     "mc263-qt: %s\n"
+        std::println(stderr,
+                     "mc263-qt: {}\n"
                      "  Fedora : sudo dnf install qt6-qtwayland\n"
                      "  openSUSE: sudo zypper install libQt6WaylandClient6\n"
-                     "  或在有 X11/XWayland 时指定：'QT_QPA_PLATFORM=xcb' %s\n",
-                     pick.note.c_str(), argv[0]);
+                     "  或在有 X11/XWayland 时指定：'QT_QPA_PLATFORM=xcb' {}",
+                     pick.note, argv[0]);
         return 1;
     }
     if (pick.plugin == "xcb" && waylandSession())
-        std::fprintf(stderr, "mc263-qt: %s\n", pick.note.c_str());
+        std::println(stderr, "mc263-qt: {}", pick.note);
     if (qEnvironmentVariable("MC263_VERBOSE") == "1")
-        std::fprintf(stderr, "mc263-qt: %s\n", pick.note.c_str());
+        std::println(stderr, "mc263-qt: {}", pick.note);
 
     QApplication app(argc, argv);
     app.setApplicationName("mc263");
