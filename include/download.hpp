@@ -251,9 +251,11 @@ inline bool fetchText(const std::string& url, const std::string& mirror,
         fs::remove(tmp, ec);
         return false;
     }
-    out = mc263::fsx::readText(tmp, err);
+    auto text = mc263::fsx::readText(tmp);
     fs::remove(tmp, ec);
-    return err.empty();
+    if (!text) { err = text.error(); return false; }
+    out = std::move(*text);
+    return true;
 }
 
 struct Task {

@@ -553,17 +553,15 @@ public:
         }
         dataRoot_ = root;   // 可写的数据根：应用目录，或只读安装时的 XDG 数据目录
         layout_ = core::Layout::at(root);
-        std::string err;
-        cfg_.load(layout_.configFile, err);  // 配置路径只跟应用目录有关，可以先读
+        (void)cfg_.load(layout_.configFile);  // 配置路径只跟应用目录有关，可以先读（缺失=首次运行）
         // 配置里存过游戏目录：能写且过守卫才用，否则回退到默认的 <应用目录>/minecraft
         if (!cfg_.gameDir.empty()) {
             core::Layout cand = core::Layout::at(dataRoot_, cfg_.gameDir);
-            std::string gerr;
-            if (cand.writable(gerr)) layout_ = cand;
+            if (cand.writable()) layout_ = cand;
             else cfg_.gameDir.clear();
         }
-        if (!layout_.ensure(err)) {
-            QMessageBox::critical(this, "路径被拒绝", QString::fromStdString(err));
+        if (auto r = layout_.ensure(); !r) {
+            QMessageBox::critical(this, "路径被拒绝", QString::fromStdString(r.error()));
         }
         // 启动器自己崩掉时把调用栈写进 note/，下次启动能看到
         {
@@ -715,8 +713,8 @@ protected:
 
     void closeEvent(QCloseEvent* ev) override {
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
+        if (auto r = cfg_.save(layout_.configFile); !r)
+            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(r.error()), 8000);
         if (downloadCancel_) downloadCancel_->store(true);
         if (launchProc_ && launchProc_->state() != QProcess::NotRunning) launchProc_->terminate();
         QMainWindow::closeEvent(ev);
@@ -872,8 +870,7 @@ private:
             QString p = QFileDialog::getOpenFileName(this, "选择 java 可执行文件", "/usr/bin");
             if (p.isEmpty()) return;
             cfg_.javaPath = p.toStdString();
-            std::string err;
-            cfg_.save(layout_.configFile, err);
+            (void)cfg_.save(layout_.configFile);
             gateStatus_->setText("正在检测 " + p + " …");
             refreshJava();
         });
@@ -3046,8 +3043,7 @@ private:
                     return;
                 }
                 guard->cfg_ = c;
-                std::string serr;
-                guard->cfg_.save(guard->layout_.configFile, serr);
+                (void)guard->cfg_.save(guard->layout_.configFile);
                 if (guard->launchVersion_)
                     guard->launchVersion_->setCurrentText(
                         QString::fromStdString(core::versionDirName(c)));
@@ -3445,8 +3441,7 @@ private:
         }
         // 兜底：万一哪条路径又把沙箱根搞坏了，宁可退回数据根，也别让启动时报
         // "拒绝写入受保护目录" 这种用户完全没法处理的错。
-        std::string lerr;
-        if (!layout_.writable(lerr)) layout_ = core::Layout::at(dataRoot_);
+        if (!layout_.writable()) layout_ = core::Layout::at(dataRoot_);
     }
 
     // ---- 自动保存：任何设置改动 400ms 后写盘，不需要「保存」按钮 ----
@@ -3489,9 +3484,8 @@ private:
     void saveConfigQuietly() {
         if (loadingConfig_) return;
         collectUiToConfig();
-        std::string err;
-        if (!cfg_.save(layout_.configFile, err)) {
-            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(err), 8000);
+        if (auto r = cfg_.save(layout_.configFile); !r) {
+            statusBar()->showMessage("配置保存失败：" + QString::fromStdString(r.error()), 8000);
             return;
         }
         statusBar()->showMessage("已自动保存 " + QTime::currentTime().toString("HH:mm:ss") +
@@ -3613,8 +3607,7 @@ private:
             return;
         }
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
+        (void)cfg_.save(layout_.configFile);
         core::Config job = cfg_;
         job.version = downloadVersion_->currentText().toStdString();
         downloadLog_->clear();
@@ -3629,8 +3622,7 @@ private:
             return;
         }
         collectUiToConfig();
-        std::string err;
-        cfg_.save(layout_.configFile, err);
+        (void)cfg_.save(layout_.configFile);
         const std::string ver = core::baseGameVersion(downloadVersion_->currentText().toStdString());
         if (!mc263::fsx::isFile(layout_.versionJson(ver))) {
             downloadLog_->clear();
@@ -3756,12 +3748,12 @@ private:
 
     // 崩溃摘要预览：复制走剪贴板，完整内容留在 note/ 里
     void showCrashReport(const std::filesystem::path& path) {
-        std::string rerr;
-        const QString text = QString::fromStdString(mc263::fsx::readText(path, rerr));
-        if (!rerr.empty()) {
-            launchLog_->appendPlainText("读不了崩溃摘要：" + QString::fromStdString(rerr));
+        auto textRes = mc263::fsx::readText(path);
+        if (!textRes) {
+            launchLog_->appendPlainText("读不了崩溃摘要：" + QString::fromStdString(textRes.error()));
             return;
         }
+        const QString text = QString::fromStdString(*textRes);
         QDialog dlg(this);
         dlg.setWindowTitle("游戏异常退出");
         dlg.resize(780, 540);
@@ -3843,8 +3835,7 @@ private:
                     layout_.versionsDir / core::effectiveVersionId(layout_, cfg_), wantLang, lerr)) {
                 vopt.appliedLanguage = wantLang;
                 cfg_.versionOptions[optId] = vopt;
-                std::string serr;
-                cfg_.save(layout_.configFile, serr);
+                (void)cfg_.save(layout_.configFile);
                 langNotice = "游戏语言 → " + QString::fromStdString(wantLang);
             } else {
                 langNotice = "写 options.txt 语言失败：" + QString::fromStdString(lerr);

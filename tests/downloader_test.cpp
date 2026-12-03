@@ -125,8 +125,8 @@ int main(int argc, char** argv) {
 
     const fs::path root = a.mcDir.parent_path().empty() ? fs::path(".") : a.mcDir.parent_path();
     mc263::core::Layout l = mc263::core::Layout::at(root, a.mcDir.string());
-    if (!l.ensure(err)) {
-        std::cerr << "创建目录失败: " << err << "\n";
+    if (auto r = l.ensure(); !r) {
+        std::cerr << "创建目录失败: " << r.error() << "\n";
         return 2;
     }
     mc263::core::Config c;

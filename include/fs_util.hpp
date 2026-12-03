@@ -1,15 +1,21 @@
-// fs_util.hpp -- 文件系统小工具（C++17 / POSIX，header-only）
+// fs_util.hpp -- 文件系统小工具（C++26 / POSIX，header-only）
+//
+// 失败一律走 mc263::Status / Result<T>（见 result.hpp），不再用 std::string& err 出参。
 #pragma once
+
+#include "result.hpp"
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
-#include <sstream>
+#include <iterator>
+#include <ranges>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -31,11 +37,11 @@ inline std::string home() {
     return p ? std::string("/home/") + p : std::string("/tmp");
 }
 
-// C++23 简化：直接用 std::string 的成员函数，保留这两个名字供旧调用点使用
-inline bool endsWith(const std::string& s, const std::string& suffix) {
+// 保留这两个名字供既有调用点使用（内部走 C++20 的 string 成员）
+inline bool endsWith(std::string_view s, std::string_view suffix) {
     return s.ends_with(suffix);
 }
-inline bool contains(const std::string& s, const std::string& needle) {
+inline bool contains(std::string_view s, std::string_view needle) {
     return s.contains(needle);
 }
 inline bool exists(const fs::path& p) { return fs::exists(p); }
@@ -65,29 +71,28 @@ inline size_t countFiles(const fs::path& p, const std::string& ext = "") {
     }
     return n;
 }
+
+// 人类可读大小：输出格式必须与旧 snprintf("%.1f") 逐字一致（UI 与日志都用它）
 inline std::string humanSize(uint64_t b) {
-    char buf[64];
-    if (b >= 1024ull * 1024 * 1024) std::snprintf(buf, sizeof(buf), "%.1f GB", b / 1073741824.0);
-    else if (b >= 1024ull * 1024) std::snprintf(buf, sizeof(buf), "%.1f MB", b / 1048576.0);
-    else if (b >= 1024) std::snprintf(buf, sizeof(buf), "%.1f KB", b / 1024.0);
-    else std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(b));
-    return buf;
+    if (b >= 1024ull * 1024 * 1024) return std::format("{:.1f} GB", b / 1073741824.0);
+    if (b >= 1024ull * 1024) return std::format("{:.1f} MB", b / 1048576.0);
+    if (b >= 1024) return std::format("{:.1f} KB", b / 1024.0);
+    return std::format("{} B", b);
 }
 
-inline bool makeDirs(const fs::path& p, std::string& err) {
+[[nodiscard]] inline Status makeDirs(const fs::path& p) {
     std::error_code ec;
     fs::create_directories(p, ec);
-    if (ec) { err = "创建目录失败 " + p.string() + ": " + ec.message(); return false; }
-    err.clear();
-    return true;
+    if (ec) return fail("创建目录失败 " + p.string() + ": " + ec.message());
+    return {};
 }
-inline bool removeTree(const fs::path& p, std::string& err) {
+
+[[nodiscard]] inline Status removeTree(const fs::path& p) {
     std::error_code ec;
-    if (!fs::exists(p, ec)) { err.clear(); return true; }
+    if (!fs::exists(p, ec)) return {};
     fs::remove_all(p, ec);
-    if (ec) { err = "删除失败 " + p.string() + ": " + ec.message(); return false; }
-    err.clear();
-    return true;
+    if (ec) return fail("删除失败 " + p.string() + ": " + ec.message());
+    return {};
 }
 
 inline uint32_t unixMode(const fs::path& p) {
@@ -97,32 +102,29 @@ inline uint32_t unixMode(const fs::path& p) {
     return m ? m : 0100644;
 }
 
-inline bool copyFile(const fs::path& src, const fs::path& dst, std::string& err, bool preserveMode = true) {
+[[nodiscard]] inline Status copyFile(const fs::path& src, const fs::path& dst, bool preserveMode = true) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
-    if (!fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec) || ec) {
-        err = "复制失败 " + src.string() + " -> " + dst.string() + ": " + ec.message();
-        return false;
-    }
+    if (!fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec) || ec)
+        return fail("复制失败 " + src.string() + " -> " + dst.string() + ": " + ec.message());
     if (preserveMode) ::chmod(dst.c_str(), unixMode(src) & 0777);
-    err.clear();
-    return true;
+    return {};
 }
 
 struct CopyStats { uint64_t files = 0, bytes = 0; };
 
 // keep(relativePosixPath, isDir) -> true 表示保留；返回 false 且是目录时整棵子树跳过
-inline bool copyTree(const fs::path& src, const fs::path& dst,
-                     const std::function<bool(const std::string&, bool)>& keep,
-                     CopyStats& stats, std::string& err) {
-    if (!isDir(src)) { err = "源目录不存在: " + src.string(); return false; }
-    if (!makeDirs(dst, err)) return false;
+[[nodiscard]] inline Status copyTree(const fs::path& src, const fs::path& dst,
+                                     const std::function<bool(std::string_view, bool)>& keep,
+                                     CopyStats& stats) {
+    if (!isDir(src)) return fail("源目录不存在: " + src.string());
+    if (auto r = makeDirs(dst); !r) return r;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         const fs::path& p = it->path();
         std::string rel = fs::relative(p, src, ec).generic_string();
-        if (ec) { err = "计算相对路径失败: " + p.string(); return false; }
+        if (ec) return fail("计算相对路径失败: " + p.string());
         bool dir = it->is_directory(ec);
         if (!keep(rel, dir)) {
             if (dir) it.disable_recursion_pending();
@@ -130,64 +132,64 @@ inline bool copyTree(const fs::path& src, const fs::path& dst,
         }
         fs::path target = dst / fs::path(rel);
         if (dir) {
-            if (!makeDirs(target, err)) return false;
+            if (auto r = makeDirs(target); !r) return r;
         } else {
-            if (!copyFile(p, target, err)) return false;
+            if (auto r = copyFile(p, target); !r) return r;
             ++stats.files;
             stats.bytes += fileSize(p);
         }
     }
-    if (ec) { err = "遍历目录失败 " + src.string() + ": " + ec.message(); return false; }
-    err.clear();
-    return true;
+    if (ec) return fail("遍历目录失败 " + src.string() + ": " + ec.message());
+    return {};
 }
 
 // 非递归列出某目录下匹配扩展名的文件（排序后返回，保证 classpath 稳定）
 inline std::vector<fs::path> listFiles(const fs::path& dir, const std::string& ext = "") {
-    std::vector<fs::path> out;
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return out;
-    for (const auto& de : fs::directory_iterator(dir, ec)) {
-        if (de.is_regular_file(ec) &&
-            (ext.empty() || endsWith(de.path().filename().string(), ext)))
-            out.push_back(de.path());
-    }
+    if (!fs::is_directory(dir, ec)) return {};
+    auto matched = std::views::filter([&ec, &ext](const fs::directory_entry& de) {
+        return de.is_regular_file(ec) && (ext.empty() || endsWith(de.path().filename().string(), ext));
+    });
+    auto paths = std::views::transform([](const fs::directory_entry& de) { return de.path(); });
+    auto out = fs::directory_iterator(dir, ec) | matched | paths | std::ranges::to<std::vector>();
     std::ranges::sort(out);
     return out;
 }
 
 // 递归列出匹配扩展名的文件
 inline std::vector<fs::path> recursiveFiles(const fs::path& dir, const std::string& ext = "") {
-    std::vector<fs::path> out;
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return out;
-    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec) &&
-            (ext.empty() || endsWith(it->path().filename().string(), ext)))
-            out.push_back(it->path());
-    }
+    if (!fs::is_directory(dir, ec)) return {};
+    auto matched = std::views::filter([&ec, &ext](const fs::directory_entry& de) {
+        return de.is_regular_file(ec) && (ext.empty() || endsWith(de.path().filename().string(), ext));
+    });
+    auto paths = std::views::transform([](const fs::directory_entry& de) { return de.path(); });
+    auto out = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)
+             | matched | paths | std::ranges::to<std::vector>();
     std::ranges::sort(out);
     return out;
 }
 
-inline std::string readText(const fs::path& p, std::string& err) {
+[[nodiscard]] inline Result<std::string> readText(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
-    if (!in) { err = "无法读取 " + p.string(); return {}; }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    err.clear();
-    return ss.str();
+    if (!in) return fail("无法读取 " + p.string());
+    std::string out;
+    std::error_code ec;
+    const auto sz = fs::file_size(p, ec);
+    if (!ec) out.reserve(static_cast<std::size_t>(sz));
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (in.bad()) return fail("读取失败 " + p.string());
+    return out;
 }
-inline bool writeText(const fs::path& p, const std::string& text, std::string& err) {
-    if (!makeDirs(p.parent_path(), err)) return false;
+
+[[nodiscard]] inline Status writeText(const fs::path& p, std::string_view text) {
+    if (auto r = makeDirs(p.parent_path()); !r) return r;
     std::ofstream o(p, std::ios::binary | std::ios::trunc);
-    if (!o) { err = "无法写入 " + p.string(); return false; }
+    if (!o) return fail("无法写入 " + p.string());
     o.write(text.data(), static_cast<std::streamsize>(text.size()));
     o.flush();
-    if (!o) { err = "写文件失败 " + p.string(); return false; }
-    err.clear();
-    return true;
+    if (!o) return fail("写文件失败 " + p.string());
+    return {};
 }
 
 inline bool isWritableDir(const fs::path& p) {

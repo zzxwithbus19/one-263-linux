@@ -14,6 +14,13 @@
 namespace fs = std::filesystem;
 using namespace mc263::core;
 
+// 标准基线自检：用特性宏判断，不写死 __cplusplus 数值（Clang 23 只给 202400L）
+static_assert(__cplusplus > 202302L, "需要 C++26 草案以上");
+#if !defined(__cpp_lib_expected) || !defined(__cpp_lib_print) || \
+    !defined(__cpp_lib_jthread) || !defined(__cpp_lib_inplace_vector)
+#  error "需要 libstdc++ 16（Debian 14 / GCC 16.2+）：<expected>/<print>/<stop_token>/<inplace_vector>"
+#endif
+
 static int passed = 0;
 static void check(bool ok, const std::string& name) {
     if (ok) { std::cout << "  PASS " << name << "\n"; ++passed; }
@@ -47,7 +54,9 @@ int main() {
     check(l.gameDir == root / "minecraft", "布局：游戏目录在应用目录下");
     check(l.configDir == root / ".mc263", "布局：配置目录为 .mc263");
     std::string err;
-    check(l.ensure(err), "目录创建成功且通过路径守卫：" + err);
+    const auto ensured = l.ensure();
+    if (!ensured) err = ensured.error();
+    check(ensured.has_value(), "目录创建成功且通过路径守卫：" + err);
     check(fs::is_directory(l.versionsDir) && fs::is_directory(l.configDir), "子目录已建立");
 
     // 2) 配置往返
@@ -57,9 +66,13 @@ int main() {
     c.gameDir = (root / "gd").string();
     c.extraJvmArgs = {"-Dtest.flag=1"};
     c.components = {"jar", "assets"};
-    check(c.save(l.configFile, err), "配置保存：" + err);
+    const auto saved = c.save(l.configFile);
+    if (!saved) err = saved.error();
+    check(saved.has_value(), "配置保存：" + err);
     Config c2;
-    check(c2.load(l.configFile, err), "配置读取：" + err);
+    const auto loaded = c2.load(l.configFile);
+    if (!loaded) err = loaded.error();
+    check(loaded.has_value(), "配置读取：" + err);
     check(c2.username == "Steve" && c2.memoryMb == 6144 && c2.minMemoryMb == 1024,
           "配置字段往返一致");
     check(c2.fabric && c2.jobs == 12 && c2.mirror == "bmclapi", "布尔与数值字段一致");
@@ -349,19 +362,18 @@ broken = "not-a-color"
 
     // 11) 只读安装（ELF 在 /usr/bin）时的布局：数据根必须当沙箱根
     {
-        std::string err;
         Layout data = Layout::at("/tmp/mc263-layout-test");
-        check(data.writable(err), "布局：数据根自身可写");
+        check(data.writable().has_value(), "布局：数据根自身可写");
         Layout same =
             Layout::at("/tmp/mc263-layout-test", "/tmp/mc263-layout-test/minecraft");
-        check(same.writable(err), "布局：游戏目录在数据根之下时可写");
+        check(same.writable().has_value(), "布局：游戏目录在数据根之下时可写");
         Layout bad =
             Layout::detect("/usr/bin/mc263-qt", "/tmp/mc263-layout-test/minecraft");
-        check(!bad.writable(err), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
+        check(!bad.writable().has_value(), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
         Layout homePick = Layout::at("/tmp/mc263-layout-test", "/home/bus/Games/mc263");
-        check(homePick.writable(err), "布局：用户显式选在 ~ 下的游戏目录允许写入");
+        check(homePick.writable().has_value(), "布局：用户显式选在 ~ 下的游戏目录允许写入");
         Layout danger = Layout::at("/tmp/mc263-layout-test", "/etc/mc263");
-        check(!danger.writable(err), "布局：显式选 /etc 仍然拒绝");
+        check(!danger.writable().has_value(), "布局：显式选 /etc 仍然拒绝");
     }
 
     // 12) 加载器版本（26.3+fabric）要用父版本的 client jar
@@ -475,7 +487,7 @@ broken = "not-a-color"
     {
         std::string e;
         Layout cl = Layout::at(root / "crash", "");
-        cl.ensure(e);
+        (void)cl.ensure();
         const auto vdir = cl.versionDir("26.3");
         fs::create_directories(vdir / "logs", ec);
         fs::create_directories(vdir / "crash-reports", ec);
@@ -488,8 +500,9 @@ broken = "not-a-color"
 
         const auto rep = collectCrashReport(cl, "26.3", launchLog, 1, e);
         check(!rep.empty() && fs::is_regular_file(rep), "崩溃摘要：文件已生成 " + e);
-        std::string rerr;
-        const std::string text = fsx::readText(rep, rerr);
+        auto textRes = fsx::readText(rep);
+        check(textRes.has_value(), "崩溃摘要：能读回 " + textRes.error_or(""));
+        const std::string& text = *textRes;
         check(text.find("退出码 : 1") != std::string::npos, "崩溃摘要：包含退出码");
         check(text.find("launcher line") != std::string::npos, "崩溃摘要：包含本次启动日志");
         check(text.find("line-b") != std::string::npos, "崩溃摘要：包含 latest.log");
@@ -533,7 +546,7 @@ broken = "not-a-color"
     {
         Layout ll = Layout::at(root / "launcher");
         std::string e;
-        ll.ensure(e);
+        (void)ll.ensure();
         fs::create_directories(ll.versionDir("26.3"), ec);
         { std::ofstream o(ll.versionJson("26.3")); o << kFakeVersion; }
         Config cc;
@@ -562,7 +575,9 @@ broken = "not-a-color"
         fs::create_directories(gd, ec);
         { std::ofstream o(gd / "options.txt"); o << "fov:70\nlang:en_us\nfoo:1\n"; }
         check(applyGameLanguage(gd, "zh_cn", e), "语言：写入 options.txt 成功");
-        const std::string text = fsx::readText(gd / "options.txt", e);
+        auto textRes = fsx::readText(gd / "options.txt");
+        check(textRes.has_value(), "语言：options.txt 能读回");
+        const std::string& text = *textRes;
         check(text.find("lang:zh_cn") != std::string::npos, "语言：lang 行被改成 zh_cn");
         check(text.find("fov:70") != std::string::npos && text.find("foo:1") != std::string::npos,
               "语言：其他设置行原样保留");
@@ -570,7 +585,8 @@ broken = "not-a-color"
 
         fs::path fresh = root / "langfresh";
         check(applyGameLanguage(fresh, "ja_jp", e), "语言：没有 options.txt 时直接创建");
-        check(fsx::readText(fresh / "options.txt", e).find("lang:ja_jp") != std::string::npos,
+        auto freshText = fsx::readText(fresh / "options.txt");
+        check(freshText && freshText->find("lang:ja_jp") != std::string::npos,
               "语言：新文件里是 ja_jp");
 
         Config lc;
@@ -578,6 +594,52 @@ broken = "not-a-color"
         check(effectiveGameLanguage(lc) == "en_us", "语言：显式设置优先");
         lc.language.clear();
         check(effectiveGameLanguage(lc) == detectSystemLanguage(), "语言：空则跟随系统");
+    }
+
+    // 16) 沙箱根探测锚点（旧 bug：探测 src/build_263.cpp，永远失败）+ expected 错误路径
+    {
+        const fs::path repo = fs::current_path();
+        check(mc263::safe::defaultSandboxRoot() == mc263::safe::normalize(repo),
+              "沙箱：仓库根下探测到仓库根（旧锚点 src/build_263.cpp 不存在，永远退化成 cwd）");
+
+        setenv("MC263_SANDBOX_ROOT", "/tmp/mc263-sandbox-env", 1);
+        check(mc263::safe::defaultSandboxRoot() ==
+                  mc263::safe::normalize(fs::path("/tmp/mc263-sandbox-env")),
+              "沙箱：MC263_SANDBOX_ROOT 优先");
+        unsetenv("MC263_SANDBOX_ROOT");
+
+        mc263::safe::Policy pol;
+        pol.sandboxRoot = repo;
+        auto denied = mc263::safe::checkWrite("/etc/mc263-test.conf", pol);
+        check(!denied && denied.error().find("拒绝写入受保护目录") != std::string::npos,
+              "沙箱：/etc 被拒且消息不变");
+        auto inside = mc263::safe::checkWrite(repo / "minecraft" / "x.txt", pol);
+        check(inside && *inside == mc263::safe::normalize(repo / "minecraft" / "x.txt"),
+              "沙箱：沙箱内的写入目标放行并规范化");
+
+        // fs_util：错误路径 + humanSize 必须与旧输出逐字一致
+        auto missing = mc263::fsx::readText(repo / "build" / "no-such-file-263.json");
+        check(!missing && missing.error().find("无法读取") != std::string::npos,
+              "fs_util：缺文件返回错误且含路径");
+        check(mc263::fsx::humanSize(512) == "512 B", "fs_util：humanSize 512 B");
+        check(mc263::fsx::humanSize(1024) == "1.0 KB", "fs_util：humanSize 1024 → 1.0 KB");
+        check(mc263::fsx::humanSize(1536) == "1.5 KB", "fs_util：humanSize 1536 → 1.5 KB");
+        check(mc263::fsx::humanSize(1048576) == "1.0 MB", "fs_util：humanSize 1 MiB → 1.0 MB");
+        check(mc263::fsx::humanSize(1073741824) == "1.0 GB", "fs_util：humanSize 1 GiB → 1.0 GB");
+
+        // 路径上已有同名普通文件时，makeDirs 必须失败而不是静默成功
+        const fs::path clash = root / "dirtest" / "as-file";
+        fs::create_directories(clash.parent_path(), ec);
+        { std::ofstream o(clash); o << "x"; }
+        auto bad = mc263::fsx::makeDirs(clash);
+        check(!bad && bad.error().find("创建目录失败") != std::string::npos,
+              "fs_util：文件当目录用时报错");
+
+        // Config::load 的 expected 错误路径：不存在 / 非法 JSON 都返回错误而非崩溃
+        Config nc;
+        check(!nc.load(root / "no-such-config.json").has_value(), "Config::load：缺文件返回错误");
+        { std::ofstream o(root / "bad-config.json"); o << "{ bad json"; }
+        check(!nc.load(root / "bad-config.json").has_value(), "Config::load：非法 JSON 返回错误");
     }
 
     std::cout << "core: " << passed << " 项通过\n";

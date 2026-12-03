@@ -175,22 +175,20 @@ struct Layout {
     static Layout detect(const fs::path& exe, const std::string& gameDirOverride = "") {
         return at(mc263::safe::normalize(exe).parent_path(), gameDirOverride);
     }
-    bool writable(std::string& err) const {
+    [[nodiscard]] Status writable() const {
         for (const fs::path& p : {gameDir, configDir}) {
-            auto r = mc263::safe::checkWrite(p, policy);
-            if (!r.ok) { err = r.reason; return false; }
+            if (auto r = mc263::safe::checkWrite(p, policy); !r) return fail(r.error());
         }
-        err.clear();
-        return true;
+        return {};
     }
-    bool ensure(std::string& err) const {
-        if (!writable(err)) return false;
+    [[nodiscard]] Status ensure() const {
+        if (auto r = writable(); !r) return r;
         for (const fs::path& p : {gameDir, configDir, versionsDir, librariesDir,
                                   assetsDir / "indexes", assetsDir / "objects",
                                   runtimeDir, modsDir, nativesDir}) {
-            if (!fsx::makeDirs(p, err)) return false;
+            if (auto r = fsx::makeDirs(p); !r) return r;
         }
-        return true;
+        return {};
     }
     fs::path versionDir(const std::string& version) const { return versionsDir / version; }
     fs::path versionJson(const std::string& version) const {
@@ -332,17 +330,18 @@ struct Config {
         if (c.memoryMb < 256) c.memoryMb = 256;
         return c;
     }
-    bool load(const fs::path& p, std::string& err) {
-        std::string text = fsx::readText(p, err);
-        if (!err.empty()) return false;
-        JValue j = mc263::jsonParse(text, err);
-        if (!err.empty()) return false;
+    [[nodiscard]] Status load(const fs::path& p) {
+        auto text = fsx::readText(p);
+        if (!text) return fail(text.error());
+        std::string err;
+        JValue j = mc263::jsonParse(*text, err);
+        if (!err.empty()) return fail(err);
         *this = fromJson(j);
-        return true;
+        return {};
     }
-    bool save(const fs::path& p, std::string& err) const {
-        if (!fsx::makeDirs(p.parent_path(), err)) return false;
-        return fsx::writeText(p, mc263::jsonDump(toJson()), err);
+    [[nodiscard]] Status save(const fs::path& p) const {
+        if (auto r = fsx::makeDirs(p.parent_path()); !r) return r;
+        return fsx::writeText(p, mc263::jsonDump(toJson()));
     }
     std::string xmxString() const { return "-Xmx" + std::to_string(memoryMb) + "M"; }
     std::string xmsString() const { return minMemoryMb > 0 ? "-Xms" + std::to_string(minMemoryMb) + "M" : ""; }
@@ -562,8 +561,9 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
     JValue prof = mc263::jsonParse(profText, jerr);
     if (!jerr.empty()) { err = "profile json 解析失败: " + jerr; return false; }
 
-    std::string baseText = fsx::readText(vanilla, err);
-    if (!err.empty()) return false;
+    std::string baseText;
+    if (auto r = fsx::readText(vanilla); !r) { err = r.error(); return false; }
+    else baseText = std::move(*r);
     JValue json = mc263::jsonParse(baseText, jerr);
     if (!jerr.empty()) { err = "原版 json 解析失败: " + jerr; return false; }
 
@@ -605,8 +605,11 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
 
     // 写入版本目录
     const fs::path dir = l.versionsDir / dirName;
-    if (!fsx::makeDirs(dir, err)) return false;
-    if (!fsx::writeText(dir / (dirName + ".json"), mc263::jsonDump(json), err)) return false;
+    if (auto r = fsx::makeDirs(dir); !r) { err = r.error(); return false; }
+    if (auto r = fsx::writeText(dir / (dirName + ".json"), mc263::jsonDump(json)); !r) {
+        err = r.error();
+        return false;
+    }
 
     if (note) note("下载加载器依赖 " + std::to_string(tasks.size()) + " 个");
     std::vector<std::string> failures;
@@ -628,11 +631,10 @@ inline std::string installedLoaderVersion(const Layout& l, const std::string& ga
                                           const std::string& loader) {
     std::string dirName = gameVersion;
     if (dirName.find('+') == std::string::npos) dirName += "+" + loader;
-    std::string rerr;
-    const std::string text = fsx::readText(l.versionJson(dirName), rerr);
-    if (!rerr.empty() || text.empty()) return {};
+    auto text = fsx::readText(l.versionJson(dirName));
+    if (!text || text->empty()) return {};
     std::string jerr;
-    const JValue j = mc263::jsonParse(text, jerr);
+    const JValue j = mc263::jsonParse(*text, jerr);
     if (!jerr.empty()) return {};
     const std::string prefix =
         loader == "quilt" ? "org.quiltmc:quilt-loader:" : "net.fabricmc:fabric-loader:";
@@ -775,10 +777,10 @@ inline int javaMajorForVersionName(const std::string& v) {
 
 inline int requiredJavaMajor(const Layout& l, const std::string& version) {
     const int guess = javaMajorForVersionName(version);
+    auto text = fsx::readText(l.versionJson(version));
+    if (!text) return guess;
     std::string err;
-    const std::string text = fsx::readText(l.versionJson(version), err);
-    if (!err.empty()) return guess;
-    JValue j = mc263::jsonParse(text, err);
+    JValue j = mc263::jsonParse(*text, err);
     if (!err.empty()) return guess;
     const JValue* jv = j.find("javaVersion");
     const JValue* jm = jv ? jv->find("majorVersion") : nullptr;
@@ -827,10 +829,10 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     VersionMeta m;
     const std::string vid = effectiveVersionId(l, c);
     fs::path vj = l.versionJson(vid);
+    auto textRes = fsx::readText(vj);
+    if (!textRes) { m.error = "缺少版本 json: " + vj.string(); return m; }
     std::string err;
-    std::string text = fsx::readText(vj, err);
-    if (!err.empty()) { m.error = "缺少版本 json: " + vj.string(); return m; }
-    m.json = mc263::jsonParse(text, err);
+    m.json = mc263::jsonParse(*textRes, err);
     if (!err.empty()) { m.error = "版本 json 解析失败: " + err; return m; }
     const JValue* id = m.json.find("id");
     m.id = id ? id->str() : c.version;
@@ -904,9 +906,8 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
                                             bool checkNetwork = false) {
     std::vector<CheckItem> out;
     auto add = [&](std::string n, bool ok, std::string d) { out.push_back({std::move(n), ok, std::move(d)}); };
-    std::string perr;
-    bool pathOk = l.writable(perr);
-    add("路径安全", pathOk, pathOk ? "游戏目录与配置目录均在允许的沙箱内" : perr);
+    const Status wr = l.writable();
+    add("路径安全", wr.has_value(), wr ? "游戏目录与配置目录均在允许的沙箱内" : wr.error());
 
     std::string machine;
     struct utsname u{};
@@ -997,7 +998,7 @@ struct LaunchPlan {
 };
 
 inline bool extractNatives(const std::vector<fs::path>& jars, const fs::path& dir, std::string& err) {
-    if (!fsx::makeDirs(dir, err)) return false;
+    if (auto r = fsx::makeDirs(dir); !r) { err = r.error(); return false; }
     for (const auto& jar : jars) {
         if (!fsx::isFile(jar)) continue;
         mc263::zip::Archive ar;
@@ -1026,16 +1027,19 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     if (!java.valid) { p.error = "没有可用的 Java 运行时"; return p; }
     VersionMeta vm = loadVersion(l, c);
     if (!vm.ok()) { p.error = vm.error; return p; }
-    std::string err;
-    if (!l.ensure(err)) { p.error = "无法创建运行目录: " + err; return p; }
+    if (auto r = l.ensure(); !r) { p.error = "无法创建运行目录: " + r.error(); return p; }
     fs::path natives = l.nativesDir / effectiveVersionId(l, c);
+    std::string err;
     if (!extractNatives(vm.nativeJars, natives, err)) { p.error = err; return p; }
 
     // 版本隔离（始终开启，不提供关闭）：每个版本自己的 gameDir，存档 / mods / 资源包互不影响
     const fs::path isolated = isolatedGameDir(l, c);
-    if (!fsx::makeDirs(isolated, err)) { p.error = "无法创建版本目录: " + err; return p; }
+    if (auto r = fsx::makeDirs(isolated); !r) { p.error = "无法创建版本目录: " + r.error(); return p; }
     for (const char* sub : {"mods", "saves", "resourcepacks", "shaderpacks", "logs"}) {
-        if (!fsx::makeDirs(isolated / sub, err)) { p.error = "无法创建 " + std::string(sub) + ": " + err; return p; }
+        if (auto r = fsx::makeDirs(isolated / sub); !r) {
+            p.error = "无法创建 " + std::string(sub) + ": " + r.error();
+            return p;
+        }
     }
     p.workDir = isolated;
 
@@ -1171,10 +1175,10 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
                                   const DownloadOptions& opt = {},
                                   const mc263::dl::CancelFn& cancelled = {}) {
     DownloadResult result;
+    if (auto r = l.ensure(); !r) { result.error = r.error(); return result; }
     std::string err;
-    if (!l.ensure(err)) { result.error = err; return result; }
     fs::path cache = l.configDir / "cache";
-    if (!fsx::makeDirs(cache, err)) { result.error = err; return result; }
+    if (auto r = fsx::makeDirs(cache); !r) { result.error = r.error(); return result; }
     const std::set<std::string> comps(c.components.begin(), c.components.end());
     auto want = [&](const char* k) { return comps.contains(k); };
     std::atomic<size_t> downloaded{0}, cached{0}, failed{0};
@@ -1274,12 +1278,12 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     // ------------------------------------------------------------ verify ----
     if (opt.mode == DownloadMode::Verify) {
         const std::string wanted = baseGameVersion(c.version);
-        std::string vtext = fsx::readText(l.versionJson(wanted), err);
-        if (!err.empty() || vtext.empty()) {
+        auto vtextRes = fsx::readText(l.versionJson(wanted));
+        if (!vtextRes || vtextRes->empty()) {
             result.error = "本地没有 " + wanted + " 的版本 json，先下载这个版本再校验";
             return finish();
         }
-        JValue vj = mc263::jsonParse(vtext, err);
+        JValue vj = mc263::jsonParse(*vtextRes, err);
         if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
         const JValue* aid = vj.find("assetIndex");
         const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
@@ -1312,8 +1316,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         if (cancelHit) return finish();
 
         if (want("assets") && aid && fsx::isFile(idxPath)) {
-            std::string idxText = fsx::readText(idxPath, err);
-            JValue idx = mc263::jsonParse(idxText, err);
+            auto idxRes = fsx::readText(idxPath);
+            if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
+            JValue idx = mc263::jsonParse(*idxRes, err);
             if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
             std::vector<mc263::dl::Task> objects;
             addAssets(objects, idx, opt.limit);
@@ -1364,8 +1369,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         return finish();
     }
 
-    std::string vtext = fsx::readText(l.versionJson(wanted), err);
-    JValue vj = mc263::jsonParse(vtext, err);
+    auto vtextRes = fsx::readText(l.versionJson(wanted));
+    if (!vtextRes) { result.error = "版本 json 读取失败: " + vtextRes.error(); return finish(); }
+    JValue vj = mc263::jsonParse(*vtextRes, err);
     if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
     const JValue* aid = vj.find("assetIndex");
     const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
@@ -1390,8 +1396,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             if (!cancelHit) result.error = "asset index 下载失败";
             return finish();
         }
-        std::string idxText = fsx::readText(idxPath, err);
-        JValue idx = mc263::jsonParse(idxText, err);
+        auto idxRes = fsx::readText(idxPath);
+        if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
+        JValue idx = mc263::jsonParse(*idxRes, err);
         if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
         std::vector<mc263::dl::Task> tasks;
         addAssets(tasks, idx, opt.limit);
@@ -1436,7 +1443,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             for (const auto& kv : fobj->object()) {
                 const JValue* type = kv.second.find("type");
                 const std::string t = type ? type->str() : "file";
-                if (t == "directory") { fsx::makeDirs(rtRoot / kv.first, err); continue; }
+                if (t == "directory") { (void)fsx::makeDirs(rtRoot / kv.first); continue; }
                 const JValue* downloads = kv.second.find("downloads");
                 const JValue* raw = downloads ? downloads->find("raw") : nullptr;
                 const JValue* u = raw ? raw->find("url") : nullptr;
@@ -1506,7 +1513,7 @@ inline bool setEntryEnabled(const fs::path& p, bool on, std::string& err) {
 
 // 启动日志：<noteDir>/launch-<标签>-<YYYYmmdd-HHMMSS>.log
 inline fs::path newLogPath(const fs::path& noteDir, const std::string& tag, std::string& err) {
-    if (!fsx::makeDirs(noteDir, err)) return {};
+    if (auto r = fsx::makeDirs(noteDir); !r) { err = r.error(); return {}; }
     std::string safe;
     for (char c : tag) safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '-');
     if (safe.empty()) safe = "mc263";
@@ -1583,12 +1590,12 @@ inline bool moveToTrash(const fs::path& src, const fs::path& root, fs::path& mov
     if (src.empty() || src.filename().empty()) { err = "路径不合法"; return false; }
     if (!fs::exists(src, ec)) { err = "目标不存在"; return false; }
     if (pathInside(src, root)) { err = "源路径已经在回收站里"; return false; }
-    if (!fsx::makeDirs(root, err)) return false;
+    if (auto r = fsx::makeDirs(root); !r) { err = r.error(); return false; }
 
     const std::string stamp = trashStamp();
     fs::path dir = root / stamp;
     for (int i = 2; fs::exists(dir, ec); ++i) dir = root / (stamp + "-" + std::to_string(i));
-    if (!fsx::makeDirs(dir / "data", err)) return false;
+    if (auto r = fsx::makeDirs(dir / "data"); !r) { err = r.error(); return false; }
     {
         std::ofstream o(dir / "origin.txt");
         o << fs::absolute(src).parent_path().string() << "\n";
@@ -1634,8 +1641,8 @@ inline std::vector<TrashItem> listTrash(const fs::path& root) {
         t.name = t.payload.filename().string();
         t.isDir = fs::is_directory(t.payload, ec2);
         t.size = t.isDir ? fsx::dirSize(t.payload) : fsx::fileSize(t.payload);
-        std::string oerr;
-        std::string origin = fsx::readText(t.dir / "origin.txt", oerr);
+        std::string origin;
+        if (auto r = fsx::readText(t.dir / "origin.txt"); r) origin = std::move(*r);
         while (!origin.empty() && (origin.back() == '\n' || origin.back() == '\r')) origin.pop_back();
         if (!origin.empty()) t.origin = fs::path(origin);
         t.original = t.origin.empty() ? t.payload : t.origin / t.name;
@@ -1652,7 +1659,7 @@ inline bool restoreTrash(const TrashItem& item, std::string& err) {
     std::error_code ec;
     if (!fs::exists(item.payload, ec)) { err = "回收站里找不到这个文件"; return false; }
     const fs::path destDir = item.origin.empty() ? item.payload.parent_path() : item.origin;
-    if (!fsx::makeDirs(destDir, err)) return false;
+    if (auto r = fsx::makeDirs(destDir); !r) { err = r.error(); return false; }
     fs::path dest = destDir / item.name;
     for (int i = 2; fs::exists(dest, ec); ++i) {
         const std::string stem = item.payload.stem().string();
@@ -1714,7 +1721,7 @@ inline fs::path collectCrashReport(const Layout& l, const std::string& versionTa
                                    const fs::path& launchLog, int exitCode, std::string& err) {
     err.clear();
     const fs::path noteDir = l.gameDir / "note";
-    if (!fsx::makeDirs(noteDir, err)) return {};
+    if (auto r = fsx::makeDirs(noteDir); !r) { err = r.error(); return {}; }
 
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
@@ -1738,9 +1745,9 @@ inline fs::path collectCrashReport(const Layout& l, const std::string& versionTa
     auto addFile = [&out](const fs::path& p, const char* title) {
         std::error_code ec;
         if (p.empty() || !fs::is_regular_file(p, ec)) return;
-        std::string rerr;
-        const std::string text = fsx::readText(p, rerr);
-        if (text.empty() && !rerr.empty()) return;
+        auto textRes = fsx::readText(p);
+        if (!textRes) return;
+        const std::string& text = *textRes;
         const std::string tail = tailLines(text, 200);
         out << "\n===== " << title << ": " << p.string();
         if (tail.size() < text.size()) out << "（只保留最后 200 行）";
@@ -1808,7 +1815,7 @@ inline std::string effectiveGameLanguage(const Config& c) {
 // 所以要把启动器选的语言写进当前版本目录的 options.txt；其他行原样保留。
 inline bool applyGameLanguage(const fs::path& isolated, const std::string& lang, std::string& err) {
     if (lang.empty()) { err = "语言为空"; return false; }
-    if (!fsx::makeDirs(isolated, err)) return false;
+    if (auto r = fsx::makeDirs(isolated); !r) { err = r.error(); return false; }
     const fs::path f = isolated / "options.txt";
     std::vector<std::string> lines;
     std::error_code ec;
