@@ -18,8 +18,9 @@ public sealed class DownloadPage : UserControl, IRefreshable
     private readonly Button _fetch = Look.Btn("获取版本列表", () => { });
     private readonly Button _install = Look.Btn("下载并安装", () => { }, App.Green);
     private readonly Button _cancel = Look.Btn("取消", () => { }, App.Red);
-    private readonly ProgressBar _bar = Look.Progress(320);
+    private readonly ProgressBar _bar = Look.Progress();
     private readonly TextBlock _pct = Look.Text("", 12, App.Ink2, mono: true);
+    private readonly Grid _progRow;
     private readonly LogView _log = new("下载日志");
     private List<string> _versions = [];
     private CancellationTokenSource? _cts;
@@ -29,6 +30,8 @@ public sealed class DownloadPage : UserControl, IRefreshable
     public DownloadPage(MainWindow shell)
     {
         _shell = shell;
+        _progRow = Look.ProgressRow(_bar, _pct);
+        _progRow.IsVisible = false;
         _cancel.IsEnabled = false;
         _install.IsEnabled = false;
         _loaderVer.IsEnabled = false;
@@ -44,15 +47,15 @@ public sealed class DownloadPage : UserControl, IRefreshable
     private void Build()
     {
         var top = Look.H(10, _fetch, _snap, Look.Label("加载器"), _loader, _loaderVer, _install, _cancel);
-        var prog = Look.H(10, _bar, _pct);
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        right.Children.Add(prog);
+        right.Children.Add(_progRow);
         var logWrap = new Grid();
         logWrap.Children.Add(_log);
         Grid.SetRow(logWrap, 1);
         right.Children.Add(logWrap);
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,420"), ColumnSpacing = 16 };
+        // 版本名很短，列表不用占太宽；日志是看下载过程的主区域，给剩下的全部
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("320,*"), ColumnSpacing = 16 };
         grid.Children.Add(_list);
         Grid.SetColumn(right, 1);
         grid.Children.Add(right);
@@ -84,6 +87,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
         _fetch.IsEnabled = !on;
         _loader.IsEnabled = !on;
         _cancel.IsEnabled = on;
+        _progRow.IsVisible = on;
     }
 
     private async Task FetchAsync()

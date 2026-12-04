@@ -30,8 +30,8 @@ internal static class Program
         if (page is not null && int.TryParse(page, out var pi)) window.ShowPage(pi);
         window.Show();
         Dispatcher.UIThread.RunJobs();
-        // 首屏会异步向 mc263-core 要状态；给它几次机会跑完再截图
-        for (var i = 0; i < 20; i++)
+        // 首屏会异步向 mc263-core 要状态（下载页还会拉版本清单）；给它一点时间再截图
+        for (var i = 0; i < 60; i++)
         {
             Dispatcher.UIThread.RunJobs();
             Thread.Sleep(50);

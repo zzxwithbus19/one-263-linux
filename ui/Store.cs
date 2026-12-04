@@ -39,6 +39,9 @@ public static class Store
 
     public static string CurrentVersionId => S(Config, "versionDir", S(Config, "version"));
 
+    /// <summary>非配置字段变了（比如游戏进程起停）时通知页面刷新；已在 UI 线程上触发。</summary>
+    public static void Notify() => Dispatcher.UIThread.Post(() => Changed?.Invoke());
+
     public static async Task RefreshAsync()
     {
         var r = await Core.RunAsync(null, CancellationToken.None, "state");

@@ -190,15 +190,28 @@ internal static class Look
         return s;
     }
 
-    public static ProgressBar Progress(double width = 220) => new()
+    public static ProgressBar Progress() => new()
     {
         Maximum = 100,
         Value = 0,
         Height = 8,
-        Width = width,
         CornerRadius = new CornerRadius(4),
         VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
     };
+
+    /// <summary>进度条占满一行，右边挂百分比/阶段文字。</summary>
+    public static Grid ProgressRow(ProgressBar bar, TextBlock? label = null)
+    {
+        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        g.Children.Add(bar);
+        if (label is not null)
+        {
+            Grid.SetColumn(label, 1);
+            g.Children.Add(label);
+        }
+        return g;
+    }
 
     public static Border Notice(string text, Color tone, Color toneSoft)
     {

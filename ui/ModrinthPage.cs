@@ -23,8 +23,9 @@ public sealed class ModrinthPage : UserControl, IRefreshable
     private readonly ComboBox _versions = Look.Select([], 0, null, 320);
     private readonly Button _install = Look.Btn("安装到当前版本", () => { }, App.Green);
     private readonly Button _cancel = Look.Btn("取消", () => { }, App.Red);
-    private readonly ProgressBar _bar = Look.Progress(320);
+    private readonly ProgressBar _bar = Look.Progress();
     private readonly TextBlock _pct = Look.Text("", 12, App.Ink2, mono: true);
+    private readonly Grid _progRow;
     private readonly LogView _log = new("Modrinth");
     private readonly TextBlock _hint = Look.Text("", 12, App.Ink2);
     private List<(string Id, string Title)> _hitIds = [];
@@ -35,6 +36,8 @@ public sealed class ModrinthPage : UserControl, IRefreshable
     public ModrinthPage(MainWindow shell)
     {
         _shell = shell;
+        _progRow = Look.ProgressRow(_bar, _pct);
+        _progRow.IsVisible = false;
         _install.IsEnabled = false;
         _cancel.IsEnabled = false;
         _versions.IsEnabled = false;
@@ -50,13 +53,12 @@ public sealed class ModrinthPage : UserControl, IRefreshable
     {
         var top = Look.H(10, _type, _query, _sort, _search);
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,12,*") };
-        var ver = Look.H(10, Look.Label("版本"), _versions, _install, _cancel);
+        var ver = Look.V(6, Look.Label("版本"), _versions, Look.H(10, _install, _cancel));
         right.Children.Add(ver);
         Grid.SetRow(_hint, 1);
         right.Children.Add(_hint);
-        var prog = Look.H(10, _bar, _pct);
-        Grid.SetRow(prog, 2);
-        right.Children.Add(prog);
+        Grid.SetRow(_progRow, 2);
+        right.Children.Add(_progRow);
         Grid.SetRow(_log, 4);
         right.Children.Add(_log);
 
@@ -73,7 +75,7 @@ public sealed class ModrinthPage : UserControl, IRefreshable
 
     public void Refresh()
     {
-        _hint.Text = $"当前版本 {Store.CurrentVersionId} · 装到 {Store.S(Store.Layout, "isolated")}";
+        _hint.Text = $"装到当前版本 {Store.CurrentVersionId} 的目录";
     }
 
     private string Type => Types[Math.Max(_type.SelectedIndex, 0)];
@@ -145,6 +147,7 @@ public sealed class ModrinthPage : UserControl, IRefreshable
         _busy = true;
         _install.IsEnabled = false;
         _cancel.IsEnabled = true;
+        _progRow.IsVisible = true;
         _bar.Value = 0;
         _log.Clear();
         _shell.SetStatus($"正在安装 {_hitIds[idx].Title} …", App.Blue);

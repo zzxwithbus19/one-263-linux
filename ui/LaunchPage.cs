@@ -44,6 +44,8 @@ public sealed class LaunchPage : UserControl, IRefreshable
         }, 300, 256);
 
         Build();
+        _stop.IsEnabled = Store.GameRunning;
+        _state.Text = Store.GameRunning ? "运行中……" : "就绪";
         Store.Changed += Reload;
         Reload();
     }
@@ -265,15 +267,14 @@ public sealed class LaunchPage : UserControl, IRefreshable
         var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
         p.OutputDataReceived += (_, e) => { if (e.Data is not null) Append(e.Data); };
         p.ErrorDataReceived += (_, e) => { if (e.Data is not null) Append(e.Data); };
-        p.Exited += (_, _) => _ = OnGameExitedAsync(p.ExitCode);
+        // Exited 在后台线程触发；直接改控件会抛异常，状态就卡在「运行中」
+        p.Exited += (_, _) => Dispatcher.UIThread.Post(() => _ = OnGameExitedAsync(p.ExitCode));
         try { p.Start(); }
         catch (Exception ex) { _log.Append("启动失败: " + ex.Message); _shell.Fail("启动", ex); return; }
         p.BeginOutputReadLine();
         p.BeginErrorReadLine();
         _game = p;
-        Store.GameRunning = true;
-        _state.Text = "运行中……";
-        _stop.IsEnabled = true;
+        SetRunning(true, "运行中……");
         _shell.SetStatus("游戏运行中 · " + Store.CurrentVersionId, App.Green);
     }
 
@@ -291,11 +292,18 @@ public sealed class LaunchPage : UserControl, IRefreshable
         catch (Exception ex) { _shell.Fail("结束游戏", ex); }
     }
 
+    /// <summary>进程起停的唯一出口：按钮、文字、底栏指示都从这里改。</summary>
+    private void SetRunning(bool on, string? state = null)
+    {
+        Store.GameRunning = on;
+        _stop.IsEnabled = on;
+        _state.Text = state ?? (on ? "运行中……" : "就绪");
+        Store.Notify();
+    }
+
     private async Task OnGameExitedAsync(int code)
     {
-        Store.GameRunning = false;
-        _state.Text = $"game exited ({code})";
-        _stop.IsEnabled = false;
+        SetRunning(false, $"game exited ({code})");
         _log.Append($"game exited ({code})");
         _shell.SetStatus($"游戏已退出（{code}）", code == 0 ? App.Green : App.Red);
         try
@@ -312,6 +320,10 @@ public sealed class LaunchPage : UserControl, IRefreshable
         catch (Exception ex)
         {
             _shell.Fail("收尾", ex);
+        }
+        finally
+        {
+            SetRunning(false, $"game exited ({code})");
         }
     }
 }

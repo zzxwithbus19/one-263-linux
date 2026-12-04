@@ -16,9 +16,10 @@ public sealed class VersionsPage : UserControl, IRefreshable
     private readonly Button _delete = Look.Btn("移到回收站", () => { }, App.Red);
     private readonly ComboBox _loader = Look.Select(["Fabric", "Quilt"], 0, null, 110);
     private readonly ComboBox _loaderVer = Look.Select([], 0, null, 200);
-    private readonly Button _addLoader = Look.Btn("给选中版本安装加载器", () => { });
-    private readonly ProgressBar _bar = Look.Progress(300);
+    private readonly Button _addLoader = Look.Btn("安装加载器", () => { });
+    private readonly ProgressBar _bar = Look.Progress();
     private readonly TextBlock _pct = Look.Text("", 12, App.Ink2, mono: true);
+    private readonly Grid _progRow;
     private readonly LogView _log = new("版本操作日志");
     private readonly TextBlock _summary = Look.Text("", 12, App.Ink2, mono: true);
     private List<JsonObject> _versions = [];
@@ -29,6 +30,8 @@ public sealed class VersionsPage : UserControl, IRefreshable
     {
         _shell = shell;
         _loaderVer.IsEnabled = false;
+        _progRow = Look.ProgressRow(_bar, _pct);
+        _progRow.IsVisible = false;
         Build();
         Store.Changed += Reload;
         _setCurrent.Click += (_, _) => _ = SetCurrentAsync();
@@ -37,6 +40,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
         _addLoader.Click += (_, _) => _ = RunOnSelected("loader");
         _loader.SelectionChanged += (_, _) => _ = LoadLoaderVersionsAsync();
         _list.Selected += _ => UpdateButtons();
+        _ = LoadLoaderVersionsAsync();
     }
 
     private void Build()
@@ -51,12 +55,12 @@ public sealed class VersionsPage : UserControl, IRefreshable
 
         var loaderCard = Look.Card(Look.V(8,
             Look.Label("加载器（装到选中的原版版本上）"),
-            Look.H(10, _loader, _loaderVer, _addLoader)));
+            Look.H(10, _loader, _loaderVer),
+            _addLoader));
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,12,Auto,12,*") };
         right.Children.Add(loaderCard);
-        var prog = Look.H(10, _bar, _pct);
-        Grid.SetRow(prog, 2);
-        right.Children.Add(prog);
+        Grid.SetRow(_progRow, 2);
+        right.Children.Add(_progRow);
         Grid.SetRow(_log, 4);
         right.Children.Add(_log);
 
@@ -103,6 +107,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
         _busy = on;
         _bar.Value = 0;
         _pct.Text = on ? what : "";
+        _progRow.IsVisible = on;
         UpdateButtons();
     }
 

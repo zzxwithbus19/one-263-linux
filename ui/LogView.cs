@@ -39,6 +39,8 @@ public sealed class LogView : Border
         Background = new SolidColorBrush(App.TermBg);
         CornerRadius = new CornerRadius(10);
         Padding = new Thickness(12);
+        // 不裁的话长行会画到面板外面去（NoWrap 的 TextBlock 不自动裁剪）
+        ClipToBounds = true;
         Child = panel;
     }
 
