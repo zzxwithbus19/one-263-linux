@@ -125,6 +125,16 @@ ver_ge() {  # ver_ge <已有版本> <要求版本>：按 . 分段比数字，相
     }'
 }
 
+# 新的 rpm 包是「C# 界面 + C++ 核心」：不再需要 Qt，框架依赖形态需要 .NET 11 运行时。
+# 包自己写了 Requires: dotnet-runtime-11.0，dnf/zypper 会补；这里只做兜底提示。
+check_dotnet_runtime() {
+    command -v dotnet >/dev/null 2>&1 || return 0
+    if ! dotnet --list-runtimes 2>/dev/null | grep -q '^Microsoft.NETCore.App 11\.'; then
+        warn "系统里没看到 .NET 11 运行时（Microsoft.NETCore.App 11.x）。"
+        warn "框架依赖包需要它；如果这个包是用 --self-contained 打的就无所谓。"
+    fi
+}
+
 check_qt_runtime() {
     qt_ver="$(qt_runtime_version)" || return 0     # 系统还没 Qt：依赖由包管理器补，别误报
     ver_ge "$qt_ver" "$QT_MIN" && return 0
@@ -504,8 +514,9 @@ sig_help() {  # sig_help <保留下来的包路径>
     printf '  1) 用已签名的 COPR 源（推荐，dnf 自动验签）\n' >&2
     printf '       sudo dnf copr enable cxc123/one-263-linux\n' >&2
     printf '       sudo dnf install mc263\n\n' >&2
-    printf '  2) 装免安装 ELF（不经过 rpm，仍然做过 SHA256 校验）\n' >&2
-    printf '       bash ./install.sh --elf\n\n' >&2
+    printf '  2) 不想走 rpm，就从源码跑（界面 + 核心都编）：\n' >&2
+    printf '       git clone https://github.com/zzxwithbus19/one-263-linux && cd one-263-linux\n' >&2
+    printf '       make && make run        # 或 make rpm 自己打一个包\n\n' >&2
     printf '  3) 你确认过来源、愿意自己承担风险，只对这一次放宽校验：\n' >&2
     printf '       sudo dnf install --nogpgcheck %s\n' "$keep" >&2
     printf '     这个包已留在上面这个路径。请不要为此修改 /etc/rpm/macros.verify。\n' >&2
@@ -543,23 +554,24 @@ else
     fi
 
     if [ "$PM" = dnf ]; then
-        step "安装 Qt6 运行时依赖（qt6-qtbase / qt6-qtwayland / curl）"
-        $SUDO dnf install -y qt6-qtbase qt6-qtwayland curl || \
-            $SUDO dnf install -y qt6-qtbase curl || die "依赖安装失败，请检查网络或软件源"
+        step "安装 mc263（dnf 会自动拉 dotnet-runtime-11.0 / curl 等依赖）"
         if ! install_dnf "$TMP/$ASSET"; then
             sig_help "$(keep_pkg "$ASSET")"
             exit 1
         fi
     else
-        step "安装 mc263（zypper 会自动拉 Qt6 运行时）"
+        step "安装 mc263（zypper 会自动拉运行依赖）"
         if ! $SUDO zypper --non-interactive install "$TMP/$ASSET"; then
             sig_help "$(keep_pkg "$ASSET")"
             exit 1
         fi
     fi
-    check_qt_runtime
+    check_dotnet_runtime
 fi
 
 step "完成"
-echo "启动：mc263-qt    或应用菜单里的「Minecraft 26.3」"
+case "$MODE" in
+    elf|pacman|deb) echo "启动：mc263-qt    或应用菜单里的「Minecraft 26.3」" ;;
+    *)              echo "启动：mc263       或应用菜单里的「Minecraft 26.3」" ;;
+esac
 echo "卸载：bash ./install.sh --uninstall（install.sh 删了就重新下载一次）"

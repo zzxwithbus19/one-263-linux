@@ -19,7 +19,7 @@ cd "$ROOT"
 # 构建产物、本地工具目录、回收站都不进包
 tar \
     --exclude='./.git' --exclude='./build' --exclude='./dist' --exclude='./.workbuddy' \
-    --exclude='./.Trash-*' \
+    --exclude='./.Trash-*' --exclude='./ui/bin' --exclude='./ui/obj' \
     --transform "s,^\.,$NAME," \
     -czf "$OUT/$NAME.tar.gz" .
 

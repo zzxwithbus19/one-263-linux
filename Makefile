@@ -95,11 +95,13 @@ publish: $(CORE_APP)
 	$(DOTNET) publish $(UI_DIR)/mc263.csproj -c Release -o $(BUILD)/ui --nologo -v q
 	@printf '已发布 %s/ui（连同 %s 一起分发；运行时需 .NET 11）\n' '$(BUILD)' '$(CORE_APP)'
 
-# 打包脚本仍是 Qt6 单 ELF 时代的（装 /usr/bin/mc263-qt、依赖 Qt6 库）。
-# 界面换成 .NET 后要改依赖与安装内容，迁移前先不让人打出错包。
-rpm arch deb:
-	@printf 'make $@: 打包脚本尚未迁到 C# 界面（packaging/*.sh 仍按 Qt6 单 ELF 写）。\n' >&2
-	@printf '  先用 make publish 拿到 build/ui + build/mc263-core；迁移说明见 README「打包」一节。\n' >&2
+# rpm 已迁到 C# 界面 + C++ 核心（packaging/build-rpm.sh）；deb / arch 仍是 Qt6 单 ELF 时代
+rpm:
+	bash packaging/build-rpm.sh $(RPM_ARGS)
+
+arch deb:
+	@printf 'make $@: 这条打包线还没迁到 C# 界面（packaging/*.sh 仍按 Qt6 单 ELF 写）。\n' >&2
+	@printf '  先用 make publish 拿到 build/ui + build/mc263-core；rpm 已可用：make rpm。\n' >&2
 	@exit 2
 
 compile-db:
@@ -124,6 +126,7 @@ help:
 	@printf '  make run          启动界面\n'
 	@printf '  make check        核心单测 + C++ 下载器（mock CDN）自测\n'
 	@printf '  make smoke        离屏渲染并截图 build/smoke.png\n'
+	@printf '  make rpm [RPM_ARGS=--self-contained]  打 rpm（界面 + 核心 + 解包冒烟）\n'
 	@printf '  make publish      dotnet publish 到 build/ui/\n'
 	@printf '  make compile-db   重新生成 compile_commands.json（VSCode/clangd 用）\n'
 	@printf '  make clean        删除 build/ dist/ 与 ui/bin ui/obj\n'

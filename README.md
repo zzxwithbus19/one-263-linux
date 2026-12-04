@@ -37,9 +37,10 @@ bash ./install.sh        # 或者 zsh ./install.sh
 （Kali 等系统的 `/bin/sh` 是 dash，会直接语法报错）。脚本里会先做一次 shell 检查，
 真被 dash 跑到也会提示改用 `bash ./install.sh`。
 
-> 注意：`install.sh` 与 `packaging/` 下载/安装的发行包目前仍是 Qt6 单 ELF 那一版；
-> 本分支把界面换成了 C#，从源码跑请用下面的 `make run`。打包线迁到 .NET 之前，别用
-> `install.sh` 装这一版的界面（它装出来的还是 `mc263-qt`）。
+> 注意：`install.sh` 和 deb / arch 打包线目前仍是 Qt6 单 ELF 那一版（下载 `mc263-qt`）；
+> 本分支的界面已经换成 C#，**rpm 打包线已同步**（`make rpm` → 界面 + 核心 + `.NET 11` 依赖）。
+> 从源码跑用下面的 `make run`；用 `install.sh` 装出来的仍是旧界面，等 `install.sh` 与
+> deb / arch 一起迁完就一致了。
 
 ### 1.2 从源码运行（免安装）
 
@@ -95,10 +96,13 @@ mc26-one/
 │   ├── make-source.sh          生成 dist/mc263-<版本>.tar.gz（PKGBUILD 的 source）
 │   ├── make-repo-arch.sh       用 repo-add 生成自建 pacman 仓库
 │   ├── mc263.metainfo.xml      AppStream 元数据（GNOME Software / KDE Discover）
-│   ├── mc263.spec              rpm spec（参考；完整线与 COPR 在 fedora 分支）
-│   ├── build-rpm.sh            make → rpmbuild → dist/*.rpm + 独立 ELF + SHA256SUMS
+│   ├── mc263.spec              rpm spec（预编译产物；build-rpm.sh 用）
+│   ├── mc263-source.spec       rpm spec（源码构建；COPR / OBS 用）
+│   ├── make-srcrpm.sh          生成 dist/mc263-<ver>-8.src.rpm → copr-cli build
+│   ├── build-rpm.sh            编核心 + publish 界面 → rpmbuild → dist/*.rpm + SHA256SUMS
+│   │                           （默认依赖 dotnet-runtime-11.0；--self-contained 把运行时打进包）
 │   ├── build-deb.sh            make → 暂存树 → dpkg-deb → dist/deb/*.deb + SHA256SUMS
-│   ├── mc263.desktop           应用菜单项（Exec=mc263-qt）
+│   ├── mc263.desktop           应用菜单项（Exec=mc263）
 │   └── mc263.svg               图标
 └── tests/
     ├── core_test.cpp           196 项核心单测
@@ -123,6 +127,18 @@ make run              # 起窗口
 make check            # 196 项核心单测 + 15 项下载器自测（离线）
 make smoke            # 离屏渲染首屏 → build/smoke.png
 make publish          # dotnet publish 到 build/ui/（Release）
+make rpm              # 打 rpm：界面 + 核心 + 解包冒烟（约 8 MB，装完命令是 mc263）
+```
+
+rpm 的两种形态：默认**框架依赖**（包内只有界面与核心，`Requires: dotnet-runtime-11.0`，
+Fedora 45 仓库自带，包约 8 MB）；`make rpm RPM_ARGS=--self-contained` 把 .NET 运行时打进包
+（约 100 MB，Fedora 44 这类没有 .NET 11 的系统也能装）。包内布局：
+
+```
+/usr/bin/mc263                       入口脚本（设 MC263_CORE 再 exec）
+/usr/lib64/mc263/                    界面（dotnet publish 输出）
+/usr/libexec/mc263/mc263-core        C++ 核心
+/usr/share/applications|icons|metainfo|licenses
 ```
 
 想单独出图（截图 / 校对版式）：
