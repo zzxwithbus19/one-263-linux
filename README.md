@@ -5,7 +5,8 @@
 Wayland 原生
 
 ```
-mc263-qt                 ← 唯一可执行文件（约 1.2 MB）
+mc263-core               ← C++26 核心（下载 / 校验 / 启动参数 / Modrinth，无 GUI 依赖）
+ui/…/mc263.dll           ← C# + Avalonia 12 界面（只负责显示与交互，需要 .NET 11 运行时）
 minecraft/               ← 游戏目录（首次运行自动建，可在设置里改）
 .mc263/
 └── config.json          版本 / 内存 / Java / 镜像 / 组件（改完即存）
@@ -17,11 +18,13 @@ minecraft/               ← 游戏目录（首次运行自动建，可在设置
 
 ## 1. 安装
 
-支持 **Debian 14+（GCC 16.2.0+）、Fedora 44/45（GCC 16.2.1+）、Arch Linux（GCC 16.2.1+）**。
+支持 **Debian 14+、Fedora 44/45、Arch Linux**。
 
-编译基线统一为 **ISO C++26 / GCC 16**：默认 `make` 走 `g++`，Qt 侧 Debian 14 与 Fedora 45 为 **Qt 6.11.2**、Arch 为 **Qt 6.12**（代码只用 ≥ 6.11 的稳定 API，两版都要能编）。
-三个 C++ 分支（`main` / `fedora` / `Mac-os`）共用这套基线；macOS 支持单独在 `Mac-os` 分支推进，该分支同样用 Homebrew GCC 16（`g++-16`），
-**不以 AppleClang 为基线**。`CXX=clang++ make` 仅作可选的兼容验证，不进验收门禁。
+编译基线统一为 **ISO C++26 / GCC 16.2**：默认 `make` 走 `g++`；`CXX=clang++ make` 仅作兼容验证，不进验收门禁。
+界面是 **C# + Avalonia 12**，构建需要 **.NET 11 SDK**（`dotnet --list-sdks` 能查到即可，
+Fedora 用 `sudo dnf install dotnet-sdk-11.0`），运行需要 .NET 11 运行时；不再依赖 Qt。
+三个分支（`main` / `fedora` / `Mac-os`）共用这套基线；macOS 支持在 `Mac-os` 分支推进，该分支同样用 Homebrew GCC 16（`g++-16`），
+**不以 AppleClang 为基线**。
 
 ### 1.1 快捷安装
 
@@ -34,15 +37,18 @@ bash ./install.sh        # 或者 zsh ./install.sh
 （Kali 等系统的 `/bin/sh` 是 dash，会直接语法报错）。脚本里会先做一次 shell 检查，
 真被 dash 跑到也会提示改用 `bash ./install.sh`。
 
-### 1.2 免安装 ELF（约1M）
+> 注意：`install.sh` 与 `packaging/` 下载/安装的发行包目前仍是 Qt6 单 ELF 那一版；
+> 本分支把界面换成了 C#，从源码跑请用下面的 `make run`。打包线迁到 .NET 之前，别用
+> `install.sh` 装这一版的界面（它装出来的还是 `mc263-qt`）。
 
-`mc263-qt-26.3-x86_64` 是单独一个二进制，需要运行时前置
+### 1.2 从源码运行（免安装）
 
 ```zsh
-sudo pacman -S --needed qt6-base qt6-wayland  //for example
+make            # 编 build/mc263-core，并 dotnet build ui/
+make run        # 起界面（自动把 MC263_CORE 指到 build/mc263-core）
 ```
 
-> 有Qt6的其它发行版也能这么跑；为了包管理方便，请使用对应发行版的完整打包哦
+前置：GCC 16.2+、.NET 11 SDK、系统 `curl`（核心用 curl CLI 下载，不链 libcurl）。
 
  ---
 
@@ -56,7 +62,7 @@ sudo pacman -S --needed qt6-base qt6-wayland  //for example
 
 ```
 mc26-one/
-├── Makefile                    all / check / rpm / arch / deb / info / clean
+├── Makefile                    all / run / check / smoke / publish / info / clean
 ├── README.md
 ├── install.sh                  一键安装（pacman / deb / rpm / ELF 自动选择 + 摘要校验）
 ├── include/
@@ -69,7 +75,20 @@ mc26-one/
 │   ├── safe_path.hpp           路径守卫（黑名单 + 沙箱根 + 符号链接逃逸防护）
 │   └── fs_util.hpp             目录 / 文件 / 环境变量小工具
 ├── src/
-│   └── mc263_qt.cpp            Qt6 主窗口（6 页，进程内 C++ 下载器）
+│   └── mc263_core.cpp          C++ 核心后端（JSON 行协议：state / install / prepare-launch /
+│                               check / dirs / mods …，供 C# 界面调用）
+├── ui/                         C# + Avalonia 12 界面（纯代码，无 XAML）
+│   ├── mc263.csproj            net11.0 / Avalonia 12.2.1
+│   ├── Core.cs                 调 mc263-core 的客户端（按行读 JSON、取消=杀进程树）
+│   ├── Store.cs                全局状态（config / 版本 / Java / 资源）
+│   ├── MainWindow.cs           七页壳 + 底栏
+│   ├── LaunchPage.cs           启动游戏（版本 / Java / 内存 / 显示 / 日志 / 崩溃摘要）
+│   ├── DownloadPage.cs         下载游戏（版本清单 / 加载器 / 进度 / 取消）
+│   ├── ModrinthPage.cs         资源下载（Mod / 资源包 / 光影，前置自动解析）
+│   ├── VersionsPage.cs         版本管理（切换 / 校验补全 / 装加载器 / 删到回收站）
+│   ├── DirsPage.cs             游戏目录（扫描 / 切换 / 打开）
+│   ├── ResourcesPage.cs        资源（启用切换 / 回收站还原）
+│   └── SettingsPage.cs         设置 + 兼容性检查 + 关于
 ├── packaging/
 │   ├── PKGBUILD                Arch 包模板（主线，源码构建）
 │   ├── build-arch.sh           源码包 → PKGBUILD → makepkg → 校验 → 冒烟
@@ -91,19 +110,31 @@ mc26-one/
 
 ---
 
-## 3.1 C# 界面草图（仅 fedora / Mac-os）
+## 3.1 界面与核心的分工
 
-`tools/csgui/` 是一个用 C# + Avalonia 写的主窗口草图：真能开窗口，也能离屏导出一张 PNG。
-它不是启动器的替代品，C++ 那份才是产品；这里只用来出截图、验证版式。
+界面（`ui/`，C# + Avalonia）不再直接碰下载和启动逻辑，所有动作都交给核心后端
+`build/mc263-core`：界面起一个子进程、按行读 JSON，长任务（下载）先收 `progress` 事件、
+最后一行是结果。这样 `launcher_core.hpp` / `download.hpp` / `modrinth.hpp` 与它们的
+196 项单测原样保留，界面层坏了也不会影响核心正确性。
 
 ```zsh
-cd tools/csgui
-dotnet run                     # 打开窗口
-dotnet run -- --export 1.png   # 离屏渲染成 PNG
+make                  # 核心 + 界面
+make run              # 起窗口
+make check            # 196 项核心单测 + 15 项下载器自测（离线）
+make smoke            # 离屏渲染首屏 → build/smoke.png
+make publish          # dotnet publish 到 build/ui/（Release）
 ```
 
-需要 .NET 11 SDK（`dotnet --list-sdks` 能查到即可，Fedora 用 `sudo dnf install dotnet-sdk-11.0`）。
-这份代码只在 `fedora` 与 `Mac-os` 分支上，`main` 不带。
+想单独出图（截图 / 校对版式）：
+
+```zsh
+cd ui
+dotnet run -- --export 1.png            # 首屏
+dotnet run -- --export 2.png --page 5   # 第 6 页（参数是 0 起的页号）
+```
+
+`MC263_CORE=<路径>` 可指定核心位置；开发态默认找仓库里的 `build/mc263-core`。
+C# 这层只在 `fedora` 与 `Mac-os` 分支上，`main` 不带。
 
 ---
 
@@ -127,10 +158,9 @@ A：**暂时不能**。启动参数是离线模式（`--accessToken 0 --userType
 AGPLv3 在 GPLv3 之外多一条网络条款：修改本项目后若通过网络提供服务，需向访问者
 提供修改后的源码；单纯运行游戏或调用第三方 API 不触发这条。
 
-Qt6 为 `LGPL-3.0-only OR GPL-3.0-only WITH Qt-GPL-exception-1.0`，本项目按
-**LGPL-3.0-only** 动态链接使用：LGPL-3.0 与 AGPL-3.0 兼容，Qt 代码本体仍按 LGPL。
-分发二进制时需随附 LGPL-3.0 文本、声明使用了 Qt、保持动态链接以便替换 Qt 库，
-并提供 Qt 源码获取途径。`mc263.spec` 的 `License` 为 `AGPL-3.0-or-later`（不含 Qt 代码本体）。
+界面依赖 Avalonia 12（MIT）与 .NET（MIT），二者都与 AGPL-3.0 兼容；Avalonia 以
+托管程序集形式随 `dotnet publish` 输出分发，不再有 Qt / LGPL 的随附义务。
+`packaging/mc263.spec` 里的 `License` 仍为 `AGPL-3.0-or-later`。
 
 本仓库**不包含** Minecraft 游戏文件、Java 运行时或任何 Mojang / Microsoft 版权素材。
 下载器只从 Mojang 官方 CDN 或公共镜像获取公开资源文件，

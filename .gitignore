@@ -61,7 +61,7 @@ logs/
 # 只留在本地
 docs/
 
-# ---------- .NET（tools/csgui） ----------
+# ---------- .NET（ui/） ----------
 bin/
 obj/
 *.user

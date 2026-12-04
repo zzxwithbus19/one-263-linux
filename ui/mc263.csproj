@@ -1,11 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    mc263 的 C# 界面草图（Avalonia）。
-
-    定位：不是启动器的替代品，而是拿来出图的：用 C# 把主窗口画一遍，
-    既能在桌面上真跑一个窗口，也能离屏导出一张 PNG 当截图用。
-    只在 fedora / Mac-os 分支提供（macOS 上 dotnet 也能直接跑）。
-    用法见同目录 README，或仓库 README 的“C# 界面草图”一节。
+    mc263 的界面层：C# + Avalonia 12，纯代码搭界面（不用 XAML）。
+    界面只管显示和交互；下载 / 校验 / 启动参数 / Modrinth 全部交给同仓库的
+    C++ 核心（build/mc263-core，JSON 行协议），见 src/mc263_core.cpp。
+    用法见仓库 README 的「运行 / 构建」一节。
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -13,10 +11,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <RootNamespace>Mc263.Shot</RootNamespace>
-    <AssemblyName>mc263-csgui</AssemblyName>
+    <RootNamespace>Mc263.Launcher</RootNamespace>
+    <AssemblyName>mc263</AssemblyName>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
