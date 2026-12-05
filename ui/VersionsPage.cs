@@ -14,7 +14,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
     private readonly Button _setCurrent = Look.Btn("设为当前", () => { }, App.Green);
     private readonly Button _verify = Look.Btn("校验并补全文件", () => { });
     private readonly Button _delete = Look.Btn("移到回收站", () => { }, App.Red);
-    private readonly ComboBox _loader = Look.Select(["Fabric", "Quilt"], 0, null, 110);
+    private readonly ComboBox _loader = Look.Select(["Fabric", "Quilt", "NeoForge"], 0, null, 130);
     private readonly ComboBox _loaderVer = Look.Select([], 0, null, 200);
     private readonly Button _addLoader = Look.Btn("安装加载器", () => { });
     private readonly ProgressBar _bar = Look.Progress();
@@ -153,7 +153,9 @@ public sealed class VersionsPage : UserControl, IRefreshable
         try
         {
             var args = new List<string> { "install", baseV };
-            var loader = mode == "loader" ? (_loader.SelectedIndex == 1 ? "quilt" : "fabric") : SelectedLoader;
+            var loader = mode == "loader"
+                ? (_loader.SelectedIndex switch { 1 => "quilt", 2 => "neoforge", _ => "fabric" })
+                : SelectedLoader;
             if (loader.Length > 0)
             {
                 args.Add("--loader");
@@ -183,7 +185,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
 
     private async Task LoadLoaderVersionsAsync()
     {
-        var loader = _loader.SelectedIndex == 1 ? "quilt" : "fabric";
+        var loader = _loader.SelectedIndex switch { 1 => "quilt", 2 => "neoforge", _ => "fabric" };
         _loaderVer.IsEnabled = false;
         try
         {

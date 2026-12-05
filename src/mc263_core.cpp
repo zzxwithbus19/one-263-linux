@@ -343,25 +343,40 @@ static int cmdOnline(const Ctx& c, const Args& a) {
 
 static int cmdLoaderVersions(const Ctx& c, const Args& a) {
     const std::string loader = a.pos.empty() ? "fabric" : a.pos[0];
-    auto list = core::loaderVersions(loader, c.layout.configDir / "cache");
-    if (!list) return failResult(list.error());
+    const std::string game = core::baseGameVersion(c.cfg.version);
     JValue arr = JValue::arrayV();
-    for (const auto& x : *list) {
-        JValue o = obj();
-        o.set("version", str(x.version));
-        o.set("stable", boolean(x.stable));
-        arr.push(std::move(o));
+    if (loader == "neoforge") {
+        auto list = core::neoForgeVersions(game, c.cfg.mirror, c.layout.configDir / "cache");
+        if (!list) return failResult(list.error());
+        for (const auto& v : *list) {
+            JValue o = obj();
+            o.set("version", str(v));
+            // NeoForge 的清单没有稳定标记，-alpha / -beta 视为预览版
+            o.set("stable", boolean(v.find("-alpha") == std::string::npos &&
+                                   v.find("-beta") == std::string::npos));
+            arr.push(std::move(o));
+        }
+    } else {
+        auto list = core::loaderVersions(loader, c.layout.configDir / "cache");
+        if (!list) return failResult(list.error());
+        for (const auto& x : *list) {
+            JValue o = obj();
+            o.set("version", str(x.version));
+            o.set("stable", boolean(x.stable));
+            arr.push(std::move(o));
+        }
     }
     JValue res = okResult();
     res.set("versions", std::move(arr));
-    res.set("installed", str(core::installedLoaderVersion(c.layout, core::baseGameVersion(c.cfg.version), loader)));
+    res.set("game", str(game));
+    res.set("installed", str(core::installedLoaderVersion(c.layout, game, loader)));
     emit(res);
     return 0;
 }
 
 static int cmdInstall(Ctx& c, const Args& a) {
     if (a.pos.empty())
-        return failResult("用法: install <版本> [--loader fabric|quilt] [--loader-version X] [--verify]");
+        return failResult("用法: install <版本> [--loader fabric|quilt|neoforge] [--loader-version X] [--verify]");
     const std::string version = a.pos[0];
     const std::string loader = a.get("loader");
     const std::string loaderVer = a.get("loader-version");
@@ -384,22 +399,36 @@ static int cmdInstall(Ctx& c, const Args& a) {
     if (!r.ok) return failDownload("下载未完成");
 
     if (!loader.empty()) {
-        std::string lv = loaderVer;
-        if (lv.empty()) {
-            auto list = core::loaderVersions(loader, c.layout.configDir / "cache");
-            if (!list) return failResult("获取加载器版本失败: " + list.error());
-            for (const auto& x : *list)
-                if (x.stable) { lv = x.version; break; }
-            if (lv.empty() && !list->empty()) lv = list->front().version;
-        }
-        auto st = core::installLoader(c.layout, c.cfg, loader, lv, [](const std::string& n) {
+        const fs::path cache = c.layout.configDir / "cache";
+        auto note = [](const std::string& n) {
             core::DownloadProgress p;
             p.stage = "loader";
             p.label = n;
             p.ok = true;
             emit(progressJson(p));
-        });
-        if (!st) return failResult("安装加载器失败: " + st.error());
+        };
+        if (loader == "neoforge") {
+            // NeoForge 的版本号自己一套（26.3.0.x），清单按 MC 版本前缀过滤
+            std::string lv = loaderVer;
+            if (lv.empty()) {
+                auto list = core::neoForgeVersions(core::baseGameVersion(version), c.cfg.mirror, cache);
+                if (!list) return failResult("获取 NeoForge 版本失败: " + list.error());
+                lv = list->front();
+            }
+            auto st = core::installNeoForge(c.layout, c.cfg, core::baseGameVersion(version), lv, note);
+            if (!st) return failResult("安装 NeoForge 失败: " + st.error());
+        } else {
+            std::string lv = loaderVer;
+            if (lv.empty()) {
+                auto list = core::loaderVersions(loader, cache);
+                if (!list) return failResult("获取加载器版本失败: " + list.error());
+                for (const auto& x : *list)
+                    if (x.stable) { lv = x.version; break; }
+                if (lv.empty() && !list->empty()) lv = list->front().version;
+            }
+            auto st = core::installLoader(c.layout, c.cfg, loader, lv, note);
+            if (!st) return failResult("安装加载器失败: " + st.error());
+        }
         if (auto s = c.cfg.save(c.layout.configFile); !s) return failResult("保存配置失败: " + s.error());
         r = core::downloadAll(c.layout, c.cfg, dlProgress(), opt, g_stop.get_token());
         if (!r.ok) return failDownload("加载器依赖下载未完成");
@@ -831,7 +860,7 @@ int main(int argc, char** argv) {
         std::fputs(
             "用法: mc263-core [--root <目录>] <命令> [参数]\n"
             "命令: state | config <patch> | online | loader-versions <fabric|quilt>\n"
-            "      install <版本> [--loader L] [--loader-version V] [--verify]\n"
+            "      install <版本> [--loader fabric|quilt|neoforge] [--loader-version V] [--verify]\n"
             "      prepare-launch [patch] | finish-launch <日志> <退出码> | check [--network]\n"
             "      dirs | entries <目录> | toggle <路径> [on|off]\n"
             "      trash <路径> | trash-list | restore <时间戳> | empty-trash | delete-version <id>\n"

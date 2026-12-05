@@ -12,7 +12,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
 {
     private readonly MainWindow _shell;
     private readonly CheckBox _snap = Look.Check("包含快照", false);
-    private readonly ComboBox _loader = Look.Select(["不加加载器（原版）", "Fabric", "Quilt"], 0, null, 200);
+    private readonly ComboBox _loader = Look.Select(["不加加载器（原版）", "Fabric", "Quilt", "NeoForge"], 0, null, 200);
     private readonly ComboBox _loaderVer = Look.Select([], 0, null, 220);
     private readonly PickList _list = new();
     private readonly Button _fetch = Look.Btn("获取版本列表", () => { });
@@ -73,7 +73,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
 
     private string SelectedVersion => _list.SelectedText.Split(' ')[0];
 
-    private string Loader => _loader.SelectedIndex switch { 1 => "fabric", 2 => "quilt", _ => "" };
+    private string Loader => _loader.SelectedIndex switch { 1 => "fabric", 2 => "quilt", 3 => "neoforge", _ => "" };
 
     private void UpdateHint()
     {

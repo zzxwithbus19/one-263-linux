@@ -27,7 +27,7 @@ COMMON   := $(STD) $(OPT) $(WARN) $(INCLUDES)
 # 体积优先：GCC 基线用 -Os，测试仍用 -O2；CXX=clang++ 时退回 -Oz（仅兼容验证）
 CORE_OPT      := $(if $(findstring clang,$(CXX)),-Oz,-Os)
 CORE_SECTIONS := -ffunction-sections -fdata-sections
-CORE_COMMON   := $(STD) $(CORE_OPT) $(WARN) $(INCLUDES) $(CORE_SECTIONS)
+CORE_COMMON   := $(STD) $(CORE_OPT) $(WARN) $(INCLUDES) $(CORE_SECTIONS) -DMC263_WITH_ZLIB
 
 LLD := $(shell command -v ld.lld 2>/dev/null)
 ifeq ($(findstring clang,$(CXX)),clang)
@@ -61,7 +61,7 @@ all: $(CORE_APP) $(UI_APP)
 # 核心后端：单文件 + header-only 核心，无外部库（下载走系统 curl CLI）
 $(CORE_APP): src/mc263_core.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CXX) $(CORE_COMMON) $(CORE_LDFLAGS) -rdynamic -pthread -fPIC $< -o $@
+	$(CXX) $(CORE_COMMON) $(CORE_LDFLAGS) -rdynamic -pthread -fPIC $< -o $@ -lz
 
 # 界面：C# + Avalonia；需要 .NET 11 SDK（dotnet --list-sdks 能查到即可）
 $(UI_APP): $(UI_SRC)

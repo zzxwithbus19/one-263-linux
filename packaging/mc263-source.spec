@@ -36,6 +36,7 @@ BuildRequires:  make
 BuildRequires:  python3
 # %check 的 C++ 下载器测试会实际调用系统 curl
 BuildRequires:  curl
+BuildRequires:  zlib-devel
 # 界面用 .NET 11 SDK 构建（dotnet publish 会从 NuGet 拉 Avalonia 12.2.1）
 BuildRequires:  dotnet-sdk-11.0
 
@@ -52,7 +53,7 @@ Minecraft 26.3 的 Linux 原生启动器：界面用 C# + Avalonia 12 手写（�
 - 下载游戏：Mojang 官方 CDN 或 bmclapi 镜像，多线程 + SHA1 校验 + 本地缓存
 - Java 探测与版本闸门：扫描系统 Java 与 Mojang 运行时，不达标时拦住启动并给出下载入口
 - 兼容性查验：架构、Java 版本、依赖库、natives、图形音频库、内存与磁盘逐项检查
-- Mod 与加载器：搜索 Modrinth（可排序/过滤），安装 Fabric / Quilt 加载器
+- Mod 与加载器：搜索 Modrinth（可排序/过滤），安装 Fabric / Quilt / NeoForge 加载器
 - 版本隔离：每个版本的存档与 Mod 独立存放，互不干扰
 - 崩溃摘要：非 0 退出时把本次日志、latest.log、hs_err、crash-report 拼成一份报告
 

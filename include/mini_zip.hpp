@@ -388,7 +388,8 @@ public:
             out.assign(comp.begin(), comp.end());
         } else if (e.method == 8) {
 #ifdef MC263_WITH_ZLIB
-            if (auto r = inflateRaw(comp, e.usize, out); !r) return r;
+            if (auto r = inflateRaw(comp, e.usize, out); !r)
+                return mc263::fail("解压 " + e.name + " 失败: " + r.error());
 #else
             return mc263::fail("该条目为 DEFLATE 压缩，但本程序未启用 zlib: " + e.name);
 #endif

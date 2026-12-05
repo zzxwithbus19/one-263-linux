@@ -16,7 +16,7 @@
       <li>在线下载游戏：Mojang 官方 CDN 或 bmclapi 镜像，多线程 + SHA1 校验 + 本地缓存</li>
       <li>Java 探测与版本闸门：后台扫描系统 Java 与 Mojang 运行时，不达标会拦住启动并给出下载入口</li>
       <li>兼容性查验：架构、Java 版本、依赖库、natives、图形音频库、内存与磁盘逐项检查</li>
-      <li>Mod 与加载器：搜索 Modrinth 并安装 Fabric / Quilt 加载器</li>
+      <li>Mod 与加载器：搜索 Modrinth 并安装 Fabric / Quilt / NeoForge 加载器</li>
       <li>版本隔离：每个版本的存档与 Mod 独立存放，互不干扰</li>
     </ul>
     <p>

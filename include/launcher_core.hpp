@@ -29,9 +29,11 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/select.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <chrono>
 #include <unistd.h>
 #include <vector>
 
@@ -670,8 +672,9 @@ inline std::string installedLoaderVersion(const Layout& l, const std::string& ga
     auto jr = mc263::parseJson(*text);
     if (!jr) return {};
     const JValue& j = *jr;
-    const std::string prefix =
-        loader == "quilt" ? "org.quiltmc:quilt-loader:" : "net.fabricmc:fabric-loader:";
+    std::string prefix = "net.fabricmc:fabric-loader:";
+    if (loader == "quilt") prefix = "org.quiltmc:quilt-loader:";
+    else if (loader == "neoforge") prefix = "net.neoforged:neoforge:";
     const JValue* libs = j.find("libraries");
     if (!libs || !libs->isArray()) return {};
     for (const JValue& lib : libs->array()) {
@@ -831,8 +834,8 @@ inline int requiredJavaMajor(const Layout& l, const std::string& version) {
 }
 
 // -------------------------------------------------------------- version ----
-inline bool libAllowed(const JValue& lib, const std::string& arch) {
-    const JValue* rules = lib.find("rules");
+// rules 求值：libraries 和 arguments 共用（os.name / os.arch / features 一律不满足）
+inline bool rulesAllow(const JValue* rules, const std::string& arch) {
     if (!rules || !rules->isArray() || rules->array().empty()) return true;
     bool allowed = false;
     for (const JValue& r : rules->array()) {
@@ -856,6 +859,45 @@ inline bool libAllowed(const JValue& lib, const std::string& arch) {
         }
     }
     return allowed;
+}
+
+inline bool libAllowed(const JValue& lib, const std::string& arch) {
+    return rulesAllow(lib.find("rules"), arch);
+}
+
+// 版本 json 的 arguments.jvm / arguments.game：元素可以是字符串，也可以是
+// { "rules": [...], "value": "x" | ["x","y"] }。Forge / NeoForge 的启动参数都在这里。
+inline std::vector<std::string> versionArguments(const JValue& versionJson, std::string_view key,
+                                               const std::string& arch) {
+    std::vector<std::string> out;
+    const JValue* args = versionJson.find("arguments");
+    const JValue* arr = args ? args->find(key) : nullptr;
+    if (!arr || !arr->isArray()) return out;
+    for (const JValue& e : arr->array()) {
+        if (e.isString()) { out.push_back(e.str()); continue; }
+        if (!e.isObject() || !rulesAllow(e.find("rules"), arch)) continue;
+        const JValue* v = e.find("value");
+        if (!v) continue;
+        if (v->isString()) out.push_back(v->str());
+        else if (v->isArray())
+            for (const JValue& x : v->array()) if (x.isString()) out.push_back(x.str());
+    }
+    return out;
+}
+
+inline void replaceAll(std::string& s, std::string_view from, std::string_view to) {
+    if (from.empty()) return;
+    std::size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos) {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+
+// 展开 ${xxx} 占位符；不认识的保持原样（宁可报错也不悄悄变成空参数）
+inline std::string expandLaunchArg(std::string s, const std::map<std::string, std::string>& vars) {
+    for (const auto& [k, v] : vars) replaceAll(s, "${" + k + "}", v);
+    return s;
 }
 
 struct VersionMeta {
@@ -937,6 +979,457 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     return m;
 }
 
+// ------------------------------------------------------------- NeoForge ----
+// maven 根：官方 / bmclapi 镜像（bmclapi 的 /maven/ 同时镜像 neoforged 与 forge）
+inline std::string neoForgeMaven(const std::string& mirror) {
+    if (mirror == "bmclapi") return "https://bmclapi2.bangbang93.com/maven/";
+    return "https://maven.neoforged.net/releases/";
+}
+
+// NeoForge 版本号 = 去掉前导 1 的 MC 版本 + 补丁号：
+// 1.21 → 21.0.x   1.21.1 → 21.1.x   1.20.4 → 20.4.x   26.3 → 26.3.x
+inline std::string neoForgeVersionPrefix(const std::string& mcVersion) {
+    std::vector<int> parts;
+    std::size_t i = 0;
+    while (i < mcVersion.size()) {
+        while (i < mcVersion.size() && !std::isdigit(static_cast<unsigned char>(mcVersion[i]))) ++i;
+        int v = 0;
+        bool any = false;
+        while (i < mcVersion.size() && std::isdigit(static_cast<unsigned char>(mcVersion[i]))) {
+            v = v * 10 + (mcVersion[i] - '0');
+            ++i;
+            any = true;
+        }
+        if (any) parts.push_back(v);
+    }
+    if (parts.empty()) return {};
+    const std::size_t start = (parts[0] == 1 && parts.size() > 1) ? 1 : 0;
+    const int a = parts[start];
+    const int b = (start + 1 < parts.size()) ? parts[start + 1] : 0;
+    return std::to_string(a) + "." + std::to_string(b) + ".";
+}
+
+// 版本号比较：每段先比数字前缀，再比后缀（26.3.0.119 > 26.3.0.9 > 26.3.0.9-beta）
+inline int compareVersions(const std::string& a, const std::string& b) {
+    auto split = [](const std::string& s) {
+        std::vector<std::string> out;
+        std::size_t start = 0;
+        while (true) {
+            const auto dot = s.find('.', start);
+            out.push_back(s.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+            if (dot == std::string::npos) break;
+            start = dot + 1;
+        }
+        return out;
+    };
+    auto seg = [](const std::string& s, long long& num, std::string& rest) {
+        std::size_t i = 0;
+        num = 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            num = num * 10 + (s[i] - '0');
+            ++i;
+        }
+        rest = s.substr(i);
+    };
+    const std::vector<std::string> pa = split(a), pb = split(b);
+    const std::size_t n = std::max(pa.size(), pb.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        long long xa = 0, xb = 0;
+        std::string ra, rb;
+        seg(i < pa.size() ? pa[i] : "0", xa, ra);
+        seg(i < pb.size() ? pb[i] : "0", xb, rb);
+        if (xa != xb) return xa < xb ? -1 : 1;
+        // 同样的数字：没有后缀（正式版）排在 -beta / -alpha 后面
+        if (ra != rb) {
+            if (ra.empty()) return 1;
+            if (rb.empty()) return -1;
+            return ra < rb ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+// NeoForge 版本清单：maven-metadata.xml 里按 MC 版本前缀过滤，新的在前
+[[nodiscard]] inline Result<std::vector<std::string>> neoForgeVersions(
+    const std::string& mcVersion, const std::string& mirror, const fs::path& cacheDir) {
+    const std::string url = neoForgeMaven(mirror) + "net/neoforged/neoforge/maven-metadata.xml";
+    auto text = mc263::dl::fetchText(url, mirror, cacheDir, 45);
+    if (!text) return fail("获取 NeoForge 版本清单失败: " + text.error());
+    std::vector<std::string> all;
+    const std::string open = "<version>", close = "</version>";
+    for (std::size_t p = 0; (p = text->find(open, p)) != std::string::npos;) {
+        p += open.size();
+        const auto e = text->find(close, p);
+        if (e == std::string::npos) break;
+        all.push_back(text->substr(p, e - p));
+        p = e + close.size();
+    }
+    const std::string prefix = neoForgeVersionPrefix(mcVersion);
+    std::vector<std::string> out;
+    for (auto& v : all)
+        if (v.starts_with(prefix)) out.push_back(std::move(v));
+    if (out.empty())
+        return fail("NeoForge 还没有适配 " + mcVersion + " 的版本（找的是 " + prefix + "*）");
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
+        return compareVersions(a, b) > 0;
+    });
+    return out;
+}
+
+// 安装 NeoForge：不再跑 Java 安装器 —— 安装器 jar 里就带 version.json，
+// 直接读出来和原版 json 合并（id = <mc>+neoforge，保留原版的 assetIndex / client jar），
+// 所有库交给自己的下载器（走镜像、SHA1 校验）。
+// 跑一个外部工具（java -jar ...），把 stdout/stderr 按行交给 onLine；超时直接杀。
+[[nodiscard]] inline Status runToolCaptured(const std::vector<std::string>& args,
+                                            const std::function<void(const std::string&)>& onLine,
+                                            int timeoutSec) {
+    if (args.empty()) return fail("空命令");
+    int fds[2];
+    if (::pipe(fds) != 0) return fail("pipe 失败");
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return fail("fork 失败");
+    }
+    if (pid == 0) {
+        ::dup2(fds[1], STDOUT_FILENO);
+        ::dup2(fds[1], STDERR_FILENO);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        std::vector<char*> av;
+        av.reserve(args.size() + 1);
+        for (const auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
+        av.push_back(nullptr);
+        ::execvp(av[0], av.data());
+        ::_exit(127);
+    }
+    ::close(fds[1]);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, timeoutSec));
+    std::string pending;
+    std::array<char, 4096> chunk{};
+    bool timedOut = false;
+    for (;;) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(fds[0], &set);
+        timeval tv{0, 200000};
+        const int sel = ::select(fds[0] + 1, &set, nullptr, nullptr, &tv);
+        if (sel > 0) {
+            const ssize_t n = ::read(fds[0], chunk.data(), chunk.size());
+            if (n <= 0) break;
+            pending.append(chunk.data(), static_cast<std::size_t>(n));
+            std::size_t pos = 0;
+            while (true) {
+                const auto eol = pending.find('\n', pos);
+                if (eol == std::string::npos) break;
+                std::string line = pending.substr(pos, eol - pos);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (onLine && !line.empty()) onLine(line);
+                pos = eol + 1;
+            }
+            pending.erase(0, pos);
+        }
+        if (std::chrono::steady_clock::now() > deadline) {
+            timedOut = true;
+            ::kill(pid, SIGKILL);
+            break;
+        }
+    }
+    ::close(fds[0]);
+    if (onLine && !pending.empty()) onLine(pending);
+
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (timedOut) return fail("命令超时: " + args.front());
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        return fail("命令失败（exit " + std::to_string(code) + "）: " + args.front());
+    }
+    return {};
+}
+
+// FML 靠客户端 jar 的 MANIFEST 里 Minecraft-Dists / Minecraft-Dist 判断它能不能当客户端用；
+// NeoForge 的 installertools 生成 patched jar 时不写这两个属性，这里补上（整包重写）。
+[[nodiscard]] inline Status addMinecraftDistAttributes(const fs::path& jar, std::string_view dist) {
+    {
+        // 已经补过就跳过（重装/校验时别每次重写 39MB 的 jar）
+        mc263::zip::Archive probe;
+        if (auto r = probe.openFile(jar); r) {
+            for (const auto& e : probe.entries())
+                if (e.name == "META-INF/MANIFEST.MF") {
+                    if (auto data = probe.read(e)) {
+                        const std::string body(reinterpret_cast<const char*>(data->data()), data->size());
+                        if (body.find("Minecraft-Dists:") != std::string::npos) return {};
+                    }
+                    break;
+                }
+        }
+    }
+    mc263::zip::Archive ar;
+    if (auto r = ar.openFile(jar); !r) return fail("打开 " + jar.string() + " 失败: " + r.error());
+    fs::path tmp = jar;
+    tmp += ".rewrite";
+    mc263::zip::Writer w;
+    if (auto r = w.open(tmp); !r) return r;
+
+    bool seenManifest = false;
+    for (const auto& e : ar.entries()) {
+        auto data = ar.read(e);
+        if (!data) return fail("读 " + e.name + " 失败: " + data.error());
+        std::string body(reinterpret_cast<const char*>(data->data()), data->size());
+        if (e.name == "META-INF/MANIFEST.MF") {
+            seenManifest = true;
+            if (body.find("Minecraft-Dists:") == std::string::npos) {
+                const std::string add = "Minecraft-Dists: " + std::string(dist) + "\r\n" +
+                                        "Minecraft-Dist: " + std::string(dist) + "\r\n";
+                const auto sep = body.find("\r\n\r\n");
+                if (sep != std::string::npos) body.insert(sep + 2, add);
+                else {
+                    if (!body.empty() && !body.ends_with("\r\n")) body += "\r\n";
+                    body += add;
+                }
+            }
+        }
+#ifdef MC263_WITH_ZLIB
+        const auto raw = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+        if (auto r = w.addBytesDeflate(e.name, raw, e.unixMode); !r) return r;
+#else
+        if (auto r = w.addBytes(e.name, body, e.unixMode); !r) return r;
+#endif
+    }
+    ar.close();
+    if (!seenManifest) return fail("jar 里没有 META-INF/MANIFEST.MF: " + jar.string());
+    if (auto r = w.finish(); !r) return r;
+    std::error_code ec;
+    fs::rename(tmp, jar, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return fail("替换 patched jar 失败: " + jar.string());
+    }
+    return {};
+}
+
+// 安装 NeoForge：不跑图形安装器，但也不只是读 version.json ——
+// NeoForge 需要一个 patched 客户端 jar（FML 靠它的 Minecraft-Dists 属性 + NeoForge 类判定客户端），
+// 这个 jar 由安装器里的 installertools 生成。流程：
+//   安装器 jar → version.json（主类 / arguments / 库）+ install_profile.json（installertools 与 universal）
+//   → 跑 installertools PROCESS_MINECRAFT_JAR 生成 patched jar → 补 manifest
+//   → 合并出 <mc>+neoforge 的版本 json → 自己的下载器按镜像下所有库。
+[[nodiscard]] inline Result<fs::path> installNeoForge(
+    const Layout& l, Config& c, std::string_view mcVersion, std::string_view neoVersion,
+    const std::function<void(const std::string&)>& note = {}) {
+    const std::string mc(mcVersion), ver(neoVersion);
+    const fs::path vanillaPath = l.versionJson(mc);
+    if (!fsx::isFile(vanillaPath)) return fail("先下载原版 " + mc + "（NeoForge 要用它的 json 作基底）");
+    auto vanillaText = fsx::readText(vanillaPath);
+    if (!vanillaText) return fail(vanillaText.error());
+    auto vanillaRes = mc263::parseJson(*vanillaText);
+    if (!vanillaRes) return fail("原版 json 解析失败: " + vanillaRes.error());
+
+    const fs::path cache = l.configDir / "cache";
+    if (auto r = fsx::makeDirs(cache); !r) return fail(r.error());
+    const fs::path installer = cache / ("neoforge-" + ver + "-installer.jar");
+    if (!fsx::isFile(installer)) {
+        const std::string url = neoForgeMaven(c.mirror) + "net/neoforged/neoforge/" + ver +
+                                "/neoforge-" + ver + "-installer.jar";
+        if (note) note("下载 NeoForge 安装器 " + ver);
+        auto one = mc263::dl::fetchOne({url, installer, "", 0644, "neoforge-installer.jar"}, c.mirror, 300, false);
+        if (!one) return fail("下载 NeoForge 安装器失败: " + one.error().message);
+    }
+
+    // 1) 从安装器里取 version.json / install_profile.json / client.lzma
+    mc263::zip::Archive ar;
+    if (auto r = ar.openFile(installer); !r) return fail("打不开 NeoForge 安装器: " + r.error());
+    auto readEntry = [&](std::string_view name) -> Result<std::string> {
+        for (const auto& e : ar.entries())
+            if (e.name == name) {
+                auto data = ar.read(e);
+                if (!data) return fail("读取 " + std::string(name) + " 失败: " + data.error());
+                return std::string(reinterpret_cast<const char*>(data->data()), data->size());
+            }
+        return fail("安装器里没有 " + std::string(name));
+    };
+    auto versionText = readEntry("version.json");
+    if (!versionText) return fail(versionText.error());
+    auto profileText = readEntry("install_profile.json");
+    if (!profileText) return fail(profileText.error());
+    auto lzmaRes = [&]() -> Result<std::vector<std::uint8_t>> {
+        for (const auto& e : ar.entries())
+            if (e.name == "data/client.lzma") return ar.read(e);
+        return fail("安装器里没有 data/client.lzma");
+    }();
+    if (!lzmaRes) return fail(lzmaRes.error());
+    const fs::path lzma = cache / ("neoforge-" + ver + "-client.lzma");
+    {
+        std::ofstream out(lzma, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(lzmaRes->data()),
+                  static_cast<std::streamsize>(lzmaRes->size()));
+        if (!out) return fail("写 client.lzma 失败: " + lzma.string());
+    }
+    ar.close();
+
+    auto profRes = mc263::parseJson(*versionText);
+    if (!profRes) return fail("NeoForge version.json 解析失败: " + profRes.error());
+    const JValue& prof = *profRes;
+    auto ipRes = mc263::parseJson(*profileText);
+    if (!ipRes) return fail("NeoForge install_profile.json 解析失败: " + ipRes.error());
+    const JValue& ip = *ipRes;
+
+    // 2) install_profile 里的 installertools / universal
+    const JValue* toolLib = nullptr;
+    const JValue* universalLib = nullptr;
+    if (const JValue* libs = ip.find("libraries"); libs && libs->isArray())
+        for (const JValue& lib : libs->array()) {
+            const JValue* nm = lib.find("name");
+            if (!nm || !nm->isString()) continue;
+            if (nm->str().starts_with("net.neoforged.installertools:")) toolLib = &lib;
+            if (nm->str().starts_with("net.neoforged:neoforge:")) universalLib = &lib;
+        }
+    if (!toolLib) return fail("install_profile 里没有 installertools");
+
+    auto libDest = [&](const JValue& lib) -> Result<fs::path> {
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        const JValue* path = art ? art->find("path") : nullptr;
+        if (!path || !path->isString() || path->str().empty()) return fail("库缺少 artifact path");
+        return l.librariesDir / path->str();
+    };
+    auto ensureLib = [&](const JValue& lib, const char* what) -> Status {
+        auto dest = libDest(lib);
+        if (!dest) return fail(dest.error());
+        if (fsx::isFile(*dest)) return {};
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        const JValue* url = art ? art->find("url") : nullptr;
+        const JValue* sha = art ? art->find("sha1") : nullptr;
+        if (!url || !url->isString()) return fail(std::string("库缺少下载地址: ") + what);
+        if (note) note(std::string("下载 ") + what);
+        auto one = mc263::dl::fetchOne({url->str(), *dest, sha ? sha->str() : "", 0644, what}, c.mirror, 300, false);
+        if (!one) return fail(std::string("下载 ") + what + " 失败: " + one.error().message);
+        return {};
+    };
+    if (auto r = ensureLib(*toolLib, "installertools"); !r) return fail(r.error());
+    auto toolPath = libDest(*toolLib);
+    if (!toolPath) return fail(toolPath.error());
+
+    // 3) 需要 Java 来跑 installertools
+    JavaInfo java;
+    if (!c.javaPath.empty() && fsx::isFile(c.javaPath)) {
+        java.path = c.javaPath;
+        java.valid = true;
+        if (auto v = captureJavaVersion(java.path)) {
+            java.major = v->major;
+            java.version = v->version;
+        }
+    } else {
+        for (const auto& j : findJava(l, c))
+            if (j.valid) { java = j; break; }
+    }
+    const int need = requiredJavaMajor(l, mc);
+    if (!java.valid || java.major < need)
+        return fail("安装 NeoForge 需要 Java >= " + std::to_string(need) +
+                    "（要跑 installertools 生成客户端 jar），当前没有达标的运行时");
+
+    // 4) 生成 patched 客户端 jar 并补 Minecraft-Dists
+    const std::string patchedCoord = "net.neoforged:minecraft-client-patched:" + ver;
+    const std::string patchedRel = mavenPath(patchedCoord);
+    if (patchedRel.empty()) return fail("拼不出 patched jar 的 maven 路径");
+    const fs::path patched = l.librariesDir / patchedRel;
+    if (auto r = fsx::makeDirs(patched.parent_path()); !r) return fail(r.error());
+    if (note) note("生成 NeoForge patched 客户端 jar（installertools）");
+    const std::vector<std::string> toolArgs = {
+        java.path.string(), "-jar", toolPath->string(),
+        "--task", "PROCESS_MINECRAFT_JAR", "--no-mod-manifest",
+        "--input", l.versionJar(mc).string(),
+        "--output", patched.string(),
+        "--extract-libraries-to", l.librariesDir.string() + "/",
+        "--apply-patches", lzma.string(),
+    };
+    if (auto r = runToolCaptured(toolArgs, note ? note : std::function<void(const std::string&)>{}, 300); !r)
+        return fail("生成 patched 客户端失败: " + r.error());
+    if (!fsx::isFile(patched)) return fail("installertools 没有产出 " + patched.string());
+    if (auto r = addMinecraftDistAttributes(patched, "client"); !r)
+        return fail("给 patched jar 补 Minecraft-Dists 失败: " + r.error());
+
+    // 5) 合并版本 json：原版为底 + NeoForge 的 mainClass/arguments/库 + patched + universal
+    JValue out = *vanillaRes;
+    out.set("id", JValue::stringV(mc + "+neoforge"));
+    if (const JValue* mcMain = prof.find("mainClass"); mcMain && mcMain->isString())
+        out.set("mainClass", *mcMain);
+    if (const JValue* args = prof.find("arguments"); args && args->isObject())
+        out.set("arguments", *args);
+
+    JValue libs = JValue::arrayV();
+    std::set<std::string> seen;
+    auto pushLibs = [&](const JValue& list) {
+        if (!list.isArray()) return;
+        for (const JValue& lib : list.array()) {
+            if (!libAllowed(lib, c.arch)) continue;
+            const JValue* nm = lib.find("name");
+            if (nm && nm->isString() && !seen.insert(nm->str()).second) continue;
+            libs.push(lib);
+        }
+    };
+    if (const JValue* neoLibs = prof.find("libraries")) pushLibs(*neoLibs);
+    if (universalLib) {
+        JValue one = JValue::arrayV();
+        one.push(*universalLib);
+        pushLibs(one);
+    }
+    {
+        // patched 是本机生成的，没有下载地址；只提供 path 供 classpath 用
+        JValue entry = JValue::objectV();
+        entry.set("name", JValue::stringV(patchedCoord));
+        JValue art = JValue::objectV();
+        art.set("path", JValue::stringV(patchedRel));
+        art.set("url", JValue::stringV(""));
+        art.set("sha1", JValue::stringV(""));
+        art.set("size", JValue::numberV(0));
+        JValue dl = JValue::objectV();
+        dl.set("artifact", std::move(art));
+        entry.set("downloads", std::move(dl));
+        libs.push(std::move(entry));
+    }
+    if (const JValue* baseLibs = out.find("libraries")) pushLibs(*baseLibs);
+    out.set("libraries", libs);  // 后面还要按 libs 建下载任务，别 move
+
+    const std::string dirName = mc + "+neoforge";
+    const fs::path dir = l.versionsDir / dirName;
+    if (auto r = fsx::makeDirs(dir); !r) return fail(r.error());
+    const fs::path target = dir / (dirName + ".json");
+    if (auto r = fsx::writeText(target, mc263::jsonDump(out)); !r) return fail(r.error());
+
+    // 6) 加载器的库不归 downloadAll 管（它只按原版 json 下 jar/libraries/assets/runtime），
+    //    这里和 installLoader 一样自己下；已存在的按 SHA1 跳过。
+    std::vector<mc263::dl::Task> tasks;
+    for (const JValue& lib : libs.array()) {
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        if (!art) continue;
+        const JValue* path = art->find("path");
+        const JValue* url = art->find("url");
+        const JValue* sha = art->find("sha1");
+        if (!path || !url || path->str().empty() || url->str().empty()) continue;
+        tasks.push_back({url->str(), l.librariesDir / path->str(), sha ? sha->str() : "", 0644,
+                         path->str()});
+    }
+    if (note) note("下载 NeoForge 依赖 " + std::to_string(tasks.size()) + " 个");
+    const auto run = mc263::dl::runTasks(tasks, c.mirror, 8, 300, true);
+    if (!run.failures.empty())
+        return fail("有 " + std::to_string(run.failures.size()) +
+                    " 个 NeoForge 依赖下载失败，例如 " + run.failures.front());
+
+    c.version = mc;
+    c.profile = "neoforge";
+    c.fabric = false;
+    if (note) note("NeoForge " + ver + " 已写入 " + target.filename().string());
+    return target;
+}
+
+// 从已安装的 <游戏版本>+<加载器>/<id>.json 里读出加载器版本（找不到就返回空）
 // ------------------------------------------------------------ 兼容性查验 ----
 struct CheckItem {
     std::string name;
@@ -1095,6 +1588,31 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         p.argv.push_back(c.xmxString());
     }
     for (const auto& a : c.extraJvmArgs) p.argv.push_back(a);
+
+    // Forge / NeoForge 的 version json 自带 arguments.jvm / game（占位符按官方约定展开）
+    const std::map<std::string, std::string> vars = {
+        {"classpath", p.classpath},
+        {"classpath_separator", ":"},
+        {"library_directory", l.librariesDir.string()},
+        {"version_name", vm.id},
+        {"game_directory", isolated.string()},
+        {"assets_root", l.assetsDir.string()},
+        {"assets_index_name", vm.assetIndex},
+        {"auth_player_name", c.username.empty() ? "Player" : c.username},
+        {"auth_access_token", "0"},
+        {"auth_session", "0"},
+        {"user_type", "legacy"},
+        {"version_type", "release"},
+        {"launcher_name", "mc263"},
+        {"launcher_version", "26.3"},
+        {"user_properties", "{}"},
+        {"game_assets", (l.assetsDir / "virtual" / "legacy").string()},
+        {"resolution_width", "854"},
+        {"resolution_height", "480"},
+    };
+    for (const auto& a : versionArguments(vm.json, "jvm", c.arch))
+        p.argv.push_back(expandLaunchArg(a, vars));
+
     p.argv.push_back("-Djava.library.path=" + natives.string());
     p.argv.push_back("-Dorg.lwjgl.librarypath=" + natives.string());
     p.argv.push_back("-Djna.tmpdir=" + natives.string());
@@ -1113,6 +1631,8 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         "--userType", "legacy",
         "--versionType", "release",
     });
+    for (const auto& a : versionArguments(vm.json, "game", c.arch))
+        p.argv.push_back(expandLaunchArg(a, vars));
     return p;
 }
 

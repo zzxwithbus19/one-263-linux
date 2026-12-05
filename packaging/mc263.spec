@@ -50,8 +50,8 @@ Minecraft 26.3 的 Linux 原生启动器。界面用 C# + Avalonia 12 手写（�
 两者通过 JSON 行协议通信。
 
 功能：在线下载游戏（Mojang 官方 CDN 或 bmclapi 镜像，SHA1 校验 + 本地缓存）、
-Java 探测与版本闸门、兼容性查验、内存图形化配置、版本隔离、Fabric / Quilt
-加载器安装、Modrinth 资源搜索与安装、崩溃日志摘要。
+Java 探测与版本闸门、兼容性查验、内存图形化配置、版本隔离、Fabric / Quilt /
+NeoForge 加载器安装、Modrinth 资源搜索与安装、崩溃日志摘要。
 
 本包不包含任何 Mojang 游戏文件或 Java 运行时，首次使用请在「下载游戏」页获取。
 

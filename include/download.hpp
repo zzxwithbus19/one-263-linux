@@ -180,6 +180,9 @@ inline std::string mirrorUrl(const std::string& url, const std::string& mirror) 
             {"https://launchermeta.mojang.com/", "https://bmclapi2.bangbang93.com/"},
             {"https://libraries.minecraft.net/", "https://bmclapi2.bangbang93.com/maven/"},
             {"https://resources.download.minecraft.net/", "https://bmclapi2.bangbang93.com/assets/"},
+            // NeoForge / Forge 的 maven（bmclapi 的 /maven/ 同时镜像这两家）
+            {"https://maven.neoforged.net/releases/", "https://bmclapi2.bangbang93.com/maven/"},
+            {"https://maven.minecraftforge.net/", "https://bmclapi2.bangbang93.com/maven/"},
         };
         for (const auto& r : rules) {
             const std::string f(r.from);

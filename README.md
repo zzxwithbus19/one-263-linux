@@ -49,7 +49,9 @@ make            # 编 build/mc263-core，并 dotnet build ui/
 make run        # 起界面（自动把 MC263_CORE 指到 build/mc263-core）
 ```
 
-前置：GCC 16.2+、.NET 11 SDK、系统 `curl`（核心用 curl CLI 下载，不链 libcurl）。
+前置：GCC 16.2+、.NET 11 SDK、系统 `curl`（核心用 curl CLI 下载，不链 libcurl）、**zlib 开发包**
+（Fedora: `sudo dnf install zlib-devel`；Debian: `sudo apt install zlib1g-dev`。
+核心用它读 installertools 生成的 DEFLATE 压缩 jar，运行期只依赖 `libz.so.1`）。
 
  ---
 
