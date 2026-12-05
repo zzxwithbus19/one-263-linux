@@ -22,7 +22,7 @@ public static class Branding
     private static bool _loaded;
     private static bool _hasOs;
     private static string _name = "mc263";
-    private static Color _accent = App.Green;
+    private static Color _accent = App.Accent;
     private static Bitmap? _icon;
 
     public static Control Mark(double size)
@@ -140,7 +140,7 @@ public static class Branding
             "arch" or "archarm" or "manjaro" or "endeavouros" or "garuda" => Color.Parse("#1793d1"),
             "ubuntu" or "linuxmint" or "pop" => Color.Parse("#e95420"),
             "opensuse" or "opensuse-tumbleweed" or "opensuse-leap" => Color.Parse("#73ba25"),
-            _ => App.Green,
+            _ => App.Accent,
         };
     }
 
@@ -181,7 +181,7 @@ public static class Branding
         canvas.Children.Add(new Avalonia.Controls.Shapes.Rectangle
         {
             Width = size, Height = size, RadiusX = 6, RadiusY = 6,
-            Fill = new SolidColorBrush(App.Green),
+            Fill = new SolidColorBrush(App.Accent),
         });
         var cell = size / 4.6;
         var gap = size / 10;
@@ -190,7 +190,7 @@ public static class Branding
                 canvas.Children.Add(new Avalonia.Controls.Shapes.Rectangle
                 {
                     Width = cell, Height = cell, RadiusX = 1.2, RadiusY = 1.2,
-                    Fill = new SolidColorBrush(App.Paper),
+                    Fill = new SolidColorBrush(App.OnAccent),
                     Margin = new Thickness(gap + c * (cell + gap / 2), gap + r * (cell + gap / 2), 0, 0),
                 });
         return canvas;

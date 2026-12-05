@@ -32,7 +32,7 @@ public sealed class SettingsPage : UserControl, IRefreshable
     {
         _shell = shell;
         _jobs = Look.Range(1, 16, 10, v => _jobsLabel.Text = $"{v:0} 个并发", 200, 1);
-        var save = Look.Btn("保存设置", () => _ = SaveAsync(), App.Green);
+        var save = Look.Btn("保存设置", () => _ = SaveAsync(), App.Accent);
         var check = Look.Btn("检查（含联网）", () => _ = CheckAsync(true));
         var checkLocal = Look.Btn("只查本机", () => _ = CheckAsync(false));
         var repo = Look.Btn("打开仓库主页", () => OpenUrl("https://github.com/zzxwithbus19/one-263-linux"));
@@ -87,7 +87,8 @@ public sealed class SettingsPage : UserControl, IRefreshable
         _about.Text =
             $"mc263 · C#（Avalonia）界面 + C++ 核心\n核心：{Core.Bin}\n数据根：{Store.S(Store.Layout, "root")}\n" +
             $"运行时：.NET {Environment.Version} · {Store.S(Store.State, "arch")} · 物理 {Look.HumanSize(Store.N(Store.State, "memoryMb") * 1024 * 1024)}\n" +
-            $"会话：{(Store.B(Store.State, "wayland") ? "Wayland" : "X11")}{(Store.B(Store.State, "niri") ? "（niri）" : "")} · 下载源 {Store.S(cfg, "mirror", "official")}";
+            $"会话：{(Store.B(Store.State, "wayland") ? "Wayland" : "X11")}{(Store.B(Store.State, "niri") ? "（niri）" : "")} · 下载源 {Store.S(cfg, "mirror", "official")}\n" +
+            $"强调色：{App.AccentFrom}（#{App.Accent.R:X2}{App.Accent.G:X2}{App.Accent.B:X2}）";
     }
 
     private async Task SaveAsync()
@@ -113,7 +114,7 @@ public sealed class SettingsPage : UserControl, IRefreshable
                 ["javaPath"] = (_javaPath.Text ?? "").Trim(),
                 ["extraJvmArgs"] = arr,
             });
-            _shell.SetStatus("设置已保存", App.Green);
+            _shell.SetStatus("设置已保存", App.Accent);
         }
         catch (Exception ex) { _shell.Fail("保存设置", ex); }
     }
@@ -131,7 +132,7 @@ public sealed class SettingsPage : UserControl, IRefreshable
                 .Select(i => $"{(Store.B(i, "ok") ? "✓ " : "✗ ")}{Store.S(i, "name")}  —  {Store.S(i, "detail")}").ToList();
             Dispatcher.UIThread.Post(() => _checks.SetItems(rows));
             var bad = rows.Count(x => x.StartsWith("✗"));
-            _shell.SetStatus(bad == 0 ? "兼容性检查全部通过" : $"兼容性检查：{bad} 项未通过", bad == 0 ? App.Green : App.Amber);
+            _shell.SetStatus(bad == 0 ? "兼容性检查全部通过" : $"兼容性检查：{bad} 项未通过", bad == 0 ? App.Accent : App.Amber);
         }
         catch (Exception ex) { _shell.Fail("兼容性检查", ex); }
     }

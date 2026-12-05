@@ -18,6 +18,15 @@ public sealed class LogView : Border
         TextWrapping = TextWrapping.NoWrap,
     };
     private readonly ScrollViewer _scroll;
+    private readonly TextBlock _hint = new()
+    {
+        Text = "还没有日志\n点「启动游戏」后，游戏输出会实时打在这里",
+        FontFamily = Look.Mono,
+        FontSize = 11.5,
+        LineHeight = 20,
+        Foreground = new SolidColorBrush(App.Ink3),
+        TextWrapping = TextWrapping.Wrap,
+    };
     private readonly List<string> _lines = [];
     private readonly object _gate = new();
 
@@ -30,14 +39,18 @@ public sealed class LogView : Border
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         var head = Look.H(6, Dot(Color.Parse("#e5484d")), Dot(Color.Parse("#f5a524")), Dot(Color.Parse("#30a46c")),
-            Look.Text("  " + title, 11, Color.Parse("#8b949e"), mono: true));
+            Look.Text("  " + title, 11, App.Ink3, mono: true));
         head.Margin = new Thickness(0, 0, 0, 6);
         var panel = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         panel.Children.Add(head);
         Grid.SetRow(_scroll, 1);
         panel.Children.Add(_scroll);
+        Grid.SetRow(_hint, 1);
+        panel.Children.Add(_hint);
         Background = new SolidColorBrush(App.TermBg);
-        CornerRadius = new CornerRadius(10);
+        BorderBrush = new SolidColorBrush(App.Line);
+        BorderThickness = new Thickness(1);
+        CornerRadius = new CornerRadius(12);
         Padding = new Thickness(12);
         // 不裁的话长行会画到面板外面去（NoWrap 的 TextBlock 不自动裁剪）
         ClipToBounds = true;
@@ -47,7 +60,11 @@ public sealed class LogView : Border
     public void Clear()
     {
         lock (_gate) _lines.Clear();
-        Dispatcher.UIThread.Post(() => _text.Text = "");
+        Dispatcher.UIThread.Post(() =>
+        {
+            _text.Text = "";
+            _hint.IsVisible = true;
+        });
     }
 
     public void Append(string line)
@@ -63,6 +80,7 @@ public sealed class LogView : Border
         Dispatcher.UIThread.Post(() =>
         {
             _text.Text = snapshot;
+            _hint.IsVisible = false;
             _scroll.ScrollToEnd();
         });
     }

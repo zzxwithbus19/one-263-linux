@@ -11,7 +11,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
 {
     private readonly MainWindow _shell;
     private readonly PickList _list = new();
-    private readonly Button _setCurrent = Look.Btn("设为当前", () => { }, App.Green);
+    private readonly Button _setCurrent = Look.Btn("设为当前", () => { }, App.Accent);
     private readonly Button _verify = Look.Btn("校验并补全文件", () => { });
     private readonly Button _delete = Look.Btn("移到回收站", () => { }, App.Red);
     private readonly ComboBox _loader = Look.Select(["Fabric", "Quilt", "NeoForge"], 0, null, 130);
@@ -137,7 +137,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
                 ["profile"] = loader,
                 ["fabric"] = loader == "fabric",
             });
-            _shell.SetStatus($"当前版本 → {id}", App.Green);
+            _shell.SetStatus($"当前版本 → {id}", App.Accent);
         }
         catch (Exception ex) { _shell.Fail("切换版本", ex); }
     }
@@ -175,7 +175,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
             _bar.Value = 100;
             _pct.Text = "完成";
             _log.Append($"完成：检查 {Store.N(r, "checked"):0} · 新下载 {Store.N(r, "downloaded"):0} · 失败 {Store.N(r, "failed"):0}");
-            _shell.SetStatus($"{id} 处理完成", App.Green);
+            _shell.SetStatus($"{id} 处理完成", App.Accent);
             await Store.RefreshAsync();
         }
         catch (OperationCanceledException) { _log.Append("已取消"); _shell.SetStatus("已取消", App.Amber); }
@@ -214,7 +214,7 @@ public sealed class VersionsPage : UserControl, IRefreshable
             var r = await Core.RunAsync(null, CancellationToken.None, "delete-version", id);
             if (!Core.Ok(r)) throw new CoreException(Core.Error(r));
             _log.Append($"{id} 已移到回收站（{Store.S(Store.Layout, "trashDir")}）");
-            _shell.SetStatus($"{id} 已移到回收站", App.Green);
+            _shell.SetStatus($"{id} 已移到回收站", App.Accent);
             await Store.RefreshAsync();
         }
         catch (Exception ex) { _shell.Fail("删除版本", ex); }

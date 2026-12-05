@@ -42,7 +42,7 @@ public sealed class MainWindow : Window
         left.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(left);
 
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         _tabs = new Border[Pages.Length];
         for (var i = 0; i < Pages.Length; i++)
         {
@@ -50,12 +50,22 @@ public sealed class MainWindow : Window
             _tabs[i] = new Border
             {
                 Child = Look.Text(Pages[i], 13, App.Ink2),
-                Padding = new Thickness(12, 17, 12, 15),
-                BorderBrush = new SolidColorBrush(Colors.Transparent),
-                BorderThickness = new Thickness(0, 0, 0, 2),
+                Padding = new Thickness(12, 6, 12, 6),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Colors.Transparent),
+                VerticalAlignment = VerticalAlignment.Center,
                 Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
             };
             _tabs[i].PointerPressed += (_, _) => Select(idx);
+            // 悬停给一层浅底，选中态由 Select 上色（两者互斥，选中时不再变）
+            _tabs[i].PointerEntered += (_, _) =>
+            {
+                if (idx != _current) _tabs[i].Background = new SolidColorBrush(App.Hover);
+            };
+            _tabs[i].PointerExited += (_, _) =>
+            {
+                if (idx != _current) _tabs[i].Background = new SolidColorBrush(Colors.Transparent);
+            };
             tabs.Children.Add(_tabs[i]);
         }
         Grid.SetColumn(tabs, 1);
@@ -64,8 +74,8 @@ public sealed class MainWindow : Window
         var right = Look.H(10,
             new Border
             {
-                Child = Look.Text("26.3", 12, App.Green, mono: true),
-                Background = new SolidColorBrush(App.GreenSoft),
+                Child = Look.Text("26.3", 12, App.Accent, mono: true),
+                Background = new SolidColorBrush(App.AccentSoft),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(8, 3, 8, 3),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -91,7 +101,7 @@ public sealed class MainWindow : Window
         var foot = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         _status.Margin = new Thickness(20, 0, 0, 0);
         foot.Children.Add(_status);
-        var running = Look.Text("● 游戏运行中", 11, App.Green, mono: true);
+        var running = Look.Text("● 游戏运行中", 11, App.Accent, mono: true);
         running.Margin = new Thickness(0, 0, 20, 0);
         running.IsVisible = false;
         var path = Look.Text("", 11, App.Ink3, mono: true);
@@ -140,10 +150,10 @@ public sealed class MainWindow : Window
         for (var k = 0; k < _tabs.Length; k++)
         {
             var active = k == i;
-            _tabs[k].BorderBrush = new SolidColorBrush(active ? App.Green : Colors.Transparent);
+            _tabs[k].Background = new SolidColorBrush(active ? App.AccentSoft : Colors.Transparent);
             if (_tabs[k].Child is TextBlock tb)
             {
-                tb.Foreground = new SolidColorBrush(active ? App.Green : App.Ink2);
+                tb.Foreground = new SolidColorBrush(active ? App.Accent : App.Ink2);
                 tb.FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal;
             }
         }

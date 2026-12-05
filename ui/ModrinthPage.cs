@@ -21,7 +21,7 @@ public sealed class ModrinthPage : UserControl, IRefreshable
     private readonly Button _search = Look.Btn("搜索", () => { });
     private readonly PickList _hits = new();
     private readonly ComboBox _versions = Look.Select([], 0, null, 320);
-    private readonly Button _install = Look.Btn("安装到当前版本", () => { }, App.Green);
+    private readonly Button _install = Look.Btn("安装到当前版本", () => { }, App.Accent);
     private readonly Button _cancel = Look.Btn("取消", () => { }, App.Red);
     private readonly ProgressBar _bar = Look.Progress();
     private readonly TextBlock _pct = Look.Text("", 12, App.Ink2, mono: true);
@@ -186,7 +186,7 @@ public sealed class ModrinthPage : UserControl, IRefreshable
             _pct.Text = "完成";
             _log.Append($"完成：新装 {(r["installed"] as JsonArray)?.Count ?? 0} 个，已有 {(r["cached"] as JsonArray)?.Count ?? 0} 个" +
                         (manual > 0 ? $"，还有 {manual} 个前置要手动下载" : ""));
-            _shell.SetStatus($"{_hitIds[idx].Title} 已安装" + (manual > 0 ? $"（{manual} 个前置需手动下载，见日志）" : ""), manual > 0 ? App.Amber : App.Green);
+            _shell.SetStatus($"{_hitIds[idx].Title} 已安装" + (manual > 0 ? $"（{manual} 个前置需手动下载，见日志）" : ""), manual > 0 ? App.Amber : App.Accent);
             await Store.RefreshAsync();
         }
         catch (OperationCanceledException)

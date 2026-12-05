@@ -21,7 +21,7 @@ public sealed class DirsPage : UserControl, IRefreshable
     {
         _shell = shell;
         var browse = Look.Btn("浏览…", () => _ = BrowseAsync());
-        var apply = Look.Btn("使用这个目录", () => _ = ApplyAsync(), App.Green);
+        var apply = Look.Btn("使用这个目录", () => _ = ApplyAsync(), App.Accent);
         var open = Look.Btn("在文件管理器中打开", () => OpenDir(_path.Text ?? ""));
         var openVersions = Look.Btn("打开版本目录", () => OpenDir(Store.S(Store.Layout, "versionsDir")));
         var top = Look.V(8,
@@ -88,7 +88,7 @@ public sealed class DirsPage : UserControl, IRefreshable
         try
         {
             await Store.SetConfigAsync(new JsonObject { ["gameDir"] = p.Length == 0 ? null : p });
-            _shell.SetStatus(p.Length == 0 ? "已改回默认目录" : $"游戏目录 → {p}", App.Green);
+            _shell.SetStatus(p.Length == 0 ? "已改回默认目录" : $"游戏目录 → {p}", App.Accent);
             await Store.RefreshAsync();
             await LoadListAsync();
         }

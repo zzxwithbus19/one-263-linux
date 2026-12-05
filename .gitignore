@@ -23,6 +23,7 @@ core.[0-9]*
 *.tar.gz
 *.tar.xz
 *.appimage
+*.AppImage
 
 # 编译数据库：跟编译器版本和本机路径绑定
 # 换发行版/机器后跑 make compile-db 重新生成
@@ -62,10 +63,21 @@ logs/
 docs/
 
 # ---------- .NET（ui/） ----------
-bin/
-obj/
+# 只认 ui/ 下的产物：裸 bin/ obj/ 会把别处同名的目录（例如打包脚本里的 bin/）一起吞掉
+ui/bin/
+ui/obj/
 *.user
 project.assets.json
+*.nupkg
+*.snupkg
+
+# ---------- GTK / 打包（Arch 分支的界面与出包） ----------
+builddir/
+_build/
+*.gresource
+*.flatpak
+.flatpak-builder/
+appimage-build/
 
 # ---------- 系统 / 桌面 ----------
 .Trash-0/

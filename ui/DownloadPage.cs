@@ -16,7 +16,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
     private readonly ComboBox _loaderVer = Look.Select([], 0, null, 220);
     private readonly PickList _list = new();
     private readonly Button _fetch = Look.Btn("获取版本列表", () => { });
-    private readonly Button _install = Look.Btn("下载并安装", () => { }, App.Green);
+    private readonly Button _install = Look.Btn("下载并安装", () => { }, App.Accent);
     private readonly Button _cancel = Look.Btn("取消", () => { }, App.Red);
     private readonly ProgressBar _bar = Look.Progress();
     private readonly TextBlock _pct = Look.Text("", 12, App.Ink2, mono: true);
@@ -46,7 +46,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
 
     private void Build()
     {
-        var top = Look.H(10, _fetch, _snap, Look.Label("加载器"), _loader, _loaderVer, _install, _cancel);
+        var top = Look.Card(Look.H(12, _fetch, _snap, Look.Label("加载器"), _loader, _loaderVer, _install, _cancel), 12);
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         right.Children.Add(_progRow);
         var logWrap = new Grid();
@@ -199,7 +199,7 @@ public sealed class DownloadPage : UserControl, IRefreshable
             _bar.Value = 100;
             _pct.Text = "完成";
             _log.Append($"完成：新下载 {Store.N(r, "downloaded"):0} · 已有 {Store.N(r, "cached"):0} · 失败 {Store.N(r, "failed"):0}");
-            _shell.SetStatus($"{Store.S(r, "version")} 已就绪", App.Green);
+            _shell.SetStatus($"{Store.S(r, "version")} 已就绪", App.Accent);
             await Store.RefreshAsync();
         }
         catch (OperationCanceledException)

@@ -91,7 +91,7 @@ public sealed class ResourcesPage : UserControl, IRefreshable
                 ? await Core.RunAsync(null, CancellationToken.None, "trash", path)
                 : await Core.RunAsync(null, CancellationToken.None, "toggle", path, Store.B(e, "enabled") ? "off" : "on");
             if (!Core.Ok(r)) throw new CoreException(Core.Error(r));
-            _shell.SetStatus($"{Store.S(e, "name")} {(act == "trash" ? "已移到回收站" : Store.B(r, "enabled") ? "已启用" : "已禁用")}", App.Green);
+            _shell.SetStatus($"{Store.S(e, "name")} {(act == "trash" ? "已移到回收站" : Store.B(r, "enabled") ? "已启用" : "已禁用")}", App.Accent);
             await Store.RefreshAsync();
             if (act == "trash") await LoadTrashAsync();
         }
@@ -123,13 +123,13 @@ public sealed class ResourcesPage : UserControl, IRefreshable
                 if (idx < 0 || idx >= _trashWhen.Count) return;
                 var r = await Core.RunAsync(null, CancellationToken.None, "restore", _trashWhen[idx]);
                 if (!Core.Ok(r)) throw new CoreException(Core.Error(r));
-                _shell.SetStatus($"已还原 {Store.S(r, "restored")}", App.Green);
+                _shell.SetStatus($"已还原 {Store.S(r, "restored")}", App.Accent);
             }
             else
             {
                 var r = await Core.RunAsync(null, CancellationToken.None, "empty-trash");
                 if (!Core.Ok(r)) throw new CoreException(Core.Error(r));
-                _shell.SetStatus($"回收站已清空，释放 {Look.HumanSize(Store.N(r, "freed"))}", App.Green);
+                _shell.SetStatus($"回收站已清空，释放 {Look.HumanSize(Store.N(r, "freed"))}", App.Accent);
             }
             await Store.RefreshAsync();
             await LoadTrashAsync();

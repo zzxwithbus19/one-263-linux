@@ -20,10 +20,10 @@ public sealed class LaunchPage : UserControl, IRefreshable
     private readonly Slider _mem;
     private readonly TextBlock _memLabel = Look.Text("", 12, App.Ink2, mono: true);
     private readonly TextBox _user = Look.Box("", "Player", null, 300);
-    private readonly Button _launch = Look.Btn("启动游戏", () => { }, App.Green);
+    private readonly Button _launch = Look.Btn("启动游戏", () => { }, App.Accent);
     private readonly Button _stop = Look.Btn("结束游戏", () => { }, App.Red);
     private readonly LogView _log = new("日志 · mc263");
-    private readonly TextBlock _state = Look.Text("就绪", 12, App.Green, mono: true);
+    private readonly TextBlock _state = Look.Text("就绪", 12, App.Accent, mono: true);
     private readonly TextBlock _javaNote = Look.Text("", 12, App.Ink2);
     private Process? _game;
     private string _logPath = "";
@@ -275,7 +275,7 @@ public sealed class LaunchPage : UserControl, IRefreshable
         p.BeginErrorReadLine();
         _game = p;
         SetRunning(true, "运行中……");
-        _shell.SetStatus("游戏运行中 · " + Store.CurrentVersionId, App.Green);
+        _shell.SetStatus("游戏运行中 · " + Store.CurrentVersionId, App.Accent);
     }
 
     private void Append(string line)
@@ -305,7 +305,7 @@ public sealed class LaunchPage : UserControl, IRefreshable
     {
         SetRunning(false, $"game exited ({code})");
         _log.Append($"game exited ({code})");
-        _shell.SetStatus($"游戏已退出（{code}）", code == 0 ? App.Green : App.Red);
+        _shell.SetStatus($"游戏已退出（{code}）", code == 0 ? App.Accent : App.Red);
         try
         {
             var r = await Core.RunAsync(null, CancellationToken.None, "finish-launch", _logPath, code.ToString());

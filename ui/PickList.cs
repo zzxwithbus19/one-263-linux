@@ -15,8 +15,8 @@ public sealed class PickList : Border
 
     public PickList(Color? tone = null, Color? toneSoft = null)
     {
-        _tone = tone ?? App.Green;
-        _soft = toneSoft ?? App.GreenSoft;
+        _tone = tone ?? App.Accent;
+        _soft = toneSoft ?? App.AccentSoft;
         Background = new SolidColorBrush(App.Paper2);
         BorderBrush = new SolidColorBrush(App.Line);
         BorderThickness = new Thickness(1);
@@ -39,7 +39,14 @@ public sealed class PickList : Border
         _rows.Children.Clear();
         _items.Clear();
         _texts.Clear();
-        foreach (var t in items)
+        var list = items.ToList();
+        if (list.Count == 0)
+            _rows.Children.Add(new Border
+            {
+                Child = Look.Text("暂无内容", 12, App.Ink3),
+                Padding = new Thickness(10, 8, 10, 8),
+            });
+        foreach (var t in list)
         {
             var idx = _texts.Count;
             _texts.Add(t);
@@ -50,6 +57,14 @@ public sealed class PickList : Border
                 CornerRadius = new CornerRadius(6),
                 Background = new SolidColorBrush(Colors.Transparent),
                 Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            };
+            row.PointerEntered += (_, _) =>
+            {
+                if (SelectedIndex != idx) row.Background = new SolidColorBrush(App.Hover);
+            };
+            row.PointerExited += (_, _) =>
+            {
+                if (SelectedIndex != idx) row.Background = new SolidColorBrush(Colors.Transparent);
             };
             row.PointerPressed += (_, _) =>
             {
