@@ -1,6 +1,5 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using System.Text.Json.Nodes;
@@ -37,7 +36,8 @@ public sealed class MainWindow : Window
 
         // ---- 顶栏 ----
         var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        var left = Look.H(10, Logo(24), Look.Text("mc263", 16, bold: true));
+        // 占位品牌：系统发行版图标 + 名称（见 Branding.cs）
+        var left = Look.H(10, Branding.Mark(24));
         left.Margin = new Thickness(20, 0, 24, 0);
         left.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(left);
@@ -182,27 +182,6 @@ public sealed class MainWindow : Window
         }
     }
 
-    // 四格方块：和网站 / 桌面图标的记号一致，用 Canvas 现画
-    private static Control Logo(double size)
-    {
-        var canvas = new Canvas { Width = size, Height = size };
-        canvas.Children.Add(new Rectangle
-        {
-            Width = size, Height = size, RadiusX = 6, RadiusY = 6,
-            Fill = new SolidColorBrush(App.Green),
-        });
-        var cell = size / 4.6;
-        var gap = size / 10;
-        for (var r = 0; r < 2; r++)
-            for (var c = 0; c < 2; c++)
-                canvas.Children.Add(new Rectangle
-                {
-                    Width = cell, Height = cell, RadiusX = 1.2, RadiusY = 1.2,
-                    Fill = new SolidColorBrush(App.Paper),
-                    Margin = new Thickness(gap + c * (cell + gap / 2), gap + r * (cell + gap / 2), 0, 0),
-                });
-        return canvas;
-    }
 }
 
 /// <summary>切到某页时刷一次数据。</summary>
