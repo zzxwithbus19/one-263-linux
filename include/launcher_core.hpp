@@ -12,10 +12,12 @@
 #include "safe_path.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <set>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <cctype>
 #include <cerrno>
@@ -27,11 +29,21 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/select.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <chrono>
 #include <unistd.h>
 #include <vector>
+
+#if defined(__APPLE__)
+// macOS 没有 /proc/meminfo：内存实况要走 mach（psutil 的 arch/osx/mem.c、
+// htop 的 darwin/Platform.c 都是这套），见下面 readMemInfo 的 Darwin 分支
+#include <mach/host_info.h>
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace mc263::core {
 
@@ -98,12 +110,57 @@ inline MemInfo parseMemInfo(const std::string& text) {
     return m;
 }
 
+#if defined(__APPLE__)
+// Darwin 口径（照 psutil arch/osx/mem.c，它注释里说明与 Zabbix 同算法）：
+//   总量    = sysctl(hw.memsize)
+//   页数    = host_statistics64(HOST_VM_INFO64) × hw.pagesize
+//   仅可用  = free + inactive      （对应 Linux 的 MemAvailable：可回收的都算上）
+//   程序占用 = 总量 - 仅可用
+//   缓存    = inactive             （macOS 可回收的文件页落在 inactive）
+//   free    = free - speculative   （减掉推测预取，跟 `free` 命令对得上）
+// buffers 在 macOS 没有对应物，保持 0，不硬凑。
+inline MemInfo readMemInfo() {
+    MemInfo m;
+    uint64_t total = 0;
+    size_t len = sizeof(total);
+    if (sysctlbyname("hw.memsize", &total, &len, nullptr, 0) != 0) return m;
+    int pageSize = 0;
+    len = sizeof(pageSize);
+    if (sysctlbyname("hw.pagesize", &pageSize, &len, nullptr, 0) != 0 || pageSize <= 0)
+        pageSize = 4096;
+
+    mach_port_t host = mach_host_self();
+    vm_statistics64_data_t vm{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    const kern_return_t kr = host_statistics64(host, HOST_VM_INFO64,
+                                               reinterpret_cast<host_info64_t>(&vm), &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (kr != KERN_SUCCESS) return m;
+
+    constexpr uint64_t mb = 1024ull * 1024ull;
+    auto bytes = [pageSize](natural_t pages) {
+        return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize);
+    };
+    const uint64_t freeB = bytes(vm.free_count);
+    const uint64_t specB = bytes(vm.speculative_count);
+    const uint64_t inactiveB = bytes(vm.inactive_count);
+
+    m.totalMb = total / mb;
+    m.freeMb = (freeB > specB ? freeB - specB : 0) / mb;
+    m.cachedMb = inactiveB / mb;
+    m.availableMb = (freeB + inactiveB) / mb;
+    if (m.availableMb > m.totalMb) m.availableMb = m.totalMb;
+    m.usedMb = m.totalMb > m.availableMb ? m.totalMb - m.availableMb : 0;
+    return m;
+}
+#else
 inline MemInfo readMemInfo() {
     std::ifstream in("/proc/meminfo");
     std::stringstream ss;
     ss << in.rdbuf();
     return parseMemInfo(ss.str());
 }
+#endif
 
 inline int systemMemoryMb() {
     auto m = readMemInfo();
@@ -175,22 +232,20 @@ struct Layout {
     static Layout detect(const fs::path& exe, const std::string& gameDirOverride = "") {
         return at(mc263::safe::normalize(exe).parent_path(), gameDirOverride);
     }
-    bool writable(std::string& err) const {
+    [[nodiscard]] Status writable() const {
         for (const fs::path& p : {gameDir, configDir}) {
-            auto r = mc263::safe::checkWrite(p, policy);
-            if (!r.ok) { err = r.reason; return false; }
+            if (auto r = mc263::safe::checkWrite(p, policy); !r) return fail(r.error());
         }
-        err.clear();
-        return true;
+        return {};
     }
-    bool ensure(std::string& err) const {
-        if (!writable(err)) return false;
+    [[nodiscard]] Status ensure() const {
+        if (auto r = writable(); !r) return r;
         for (const fs::path& p : {gameDir, configDir, versionsDir, librariesDir,
                                   assetsDir / "indexes", assetsDir / "objects",
                                   runtimeDir, modsDir, nativesDir}) {
-            if (!fsx::makeDirs(p, err)) return false;
+            if (auto r = fsx::makeDirs(p); !r) return r;
         }
-        return true;
+        return {};
     }
     fs::path versionDir(const std::string& version) const { return versionsDir / version; }
     fs::path versionJson(const std::string& version) const {
@@ -247,106 +302,147 @@ struct Config {
         return o;
     }
 
-    JValue toJson() const {
-        JValue j = JValue::objectV();
-        j.set("version", JValue::stringV(version));
-        j.set("username", JValue::stringV(username));
-        j.set("javaPath", JValue::stringV(javaPath));
-        j.set("mirror", JValue::stringV(mirror));
-        j.set("arch", JValue::stringV(arch));
-        j.set("gameDir", JValue::stringV(gameDir));
-        j.set("autoMemory", JValue::booleanV(autoMemory));
-        j.set("memoryMb", JValue::numberV(memoryMb));
-        j.set("minMemoryMb", JValue::numberV(minMemoryMb));
-        j.set("jobs", JValue::numberV(jobs));
-        j.set("fabric", JValue::booleanV(fabric));
-        j.set("profile", JValue::stringV(profile));
-        j.set("language", JValue::stringV(language));
-        j.set("appliedLanguage", JValue::stringV(appliedLanguage));
-        j.set("gameDisplay", JValue::stringV(gameDisplay));
-        j.set("themeSource", JValue::stringV(themeSource));
-        JValue a = JValue::arrayV();
-        for (const auto& s : extraJvmArgs) a.push(JValue::stringV(s));
-        j.set("extraJvmArgs", a);
-        JValue c = JValue::arrayV();
-        for (const auto& s : components) c.push(JValue::stringV(s));
-        j.set("components", c);
-        JValue vo = JValue::objectV();
-        for (const auto& [id, opt] : versionOptions) {
-            JValue x = JValue::objectV();
-            JValue args = JValue::arrayV();
-            for (const auto& a : opt.extraJvmArgs) args.push(JValue::stringV(a));
-            x.set("extraJvmArgs", args);
-            x.set("language", JValue::stringV(opt.language));
-            x.set("gameDisplay", JValue::stringV(opt.gameDisplay));
-            x.set("appliedLanguage", JValue::stringV(opt.appliedLanguage));
-            vo.set(id, x);
-        }
-        j.set("versionOptions", vo);
-        return j;
+    JValue toJson() const;
+    static Config fromJson(const JValue& j);
+    // 枚举回退 / 默认值 / 内存下限；fromJson 末尾统一调用，单测可直接打靶
+    void normalize();
+    [[nodiscard]] Status load(const fs::path& p) {
+        auto text = fsx::readText(p);
+        if (!text) return fail(text.error());
+        auto j = mc263::parseJson(*text);
+        if (!j) return fail(j.error());
+        *this = fromJson(*j);
+        return {};
     }
-    static Config fromJson(const JValue& j) {
-        Config c;
-        auto s = [&](const char* k, std::string& out) {
-            const JValue* v = j.find(k);
-            if (v && v->isString()) out = v->str();
-        };
-        s("version", c.version); s("username", c.username); s("javaPath", c.javaPath);
-        s("mirror", c.mirror); s("arch", c.arch); s("gameDir", c.gameDir);
-        const JValue* am = j.find("autoMemory"); if (am) c.autoMemory = am->boolean(true);
-        const JValue* m = j.find("memoryMb"); if (m) c.memoryMb = static_cast<int>(m->number(4096));
-        const JValue* mi = j.find("minMemoryMb"); if (mi) c.minMemoryMb = static_cast<int>(mi->number(0));
-        const JValue* jobs = j.find("jobs"); if (jobs) c.jobs = static_cast<int>(jobs->number(10));
-        const JValue* f = j.find("fabric"); if (f) c.fabric = f->boolean(false);
-        s("profile", c.profile); s("language", c.language);
-        s("appliedLanguage", c.appliedLanguage); s("gameDisplay", c.gameDisplay);
-        s("themeSource", c.themeSource);
-        if (c.themeSource != "auto" && c.themeSource != "system" && c.themeSource != "noctalia")
-            c.themeSource = "auto";
-        if (c.gameDisplay != "auto" && c.gameDisplay != "wayland" && c.gameDisplay != "x11")
-            c.gameDisplay = "auto";
-        const JValue* a = j.find("extraJvmArgs");
-        if (a && a->isArray()) { c.extraJvmArgs.clear(); for (const auto& v : a->array()) if (v.isString()) c.extraJvmArgs.push_back(v.str()); }
-        const JValue* cc = j.find("components");
-        if (cc && cc->isArray()) { c.components.clear(); for (const auto& v : cc->array()) if (v.isString()) c.components.push_back(v.str()); }
-        const JValue* vo = j.find("versionOptions");
-        if (vo && vo->isObject()) {
-            for (const auto& [id, x] : vo->object()) {
-                VersionOptions opt;
-                if (const JValue* args = x.find("extraJvmArgs"); args && args->isArray())
-                    for (const auto& v : args->array())
-                        if (v.isString()) opt.extraJvmArgs.push_back(v.str());
-                if (const JValue* lv = x.find("language"); lv && lv->isString()) opt.language = lv->str();
-                if (const JValue* gv = x.find("gameDisplay"); gv && gv->isString())
-                    opt.gameDisplay = gv->str();
-                if (const JValue* av = x.find("appliedLanguage"); av && av->isString())
-                    opt.appliedLanguage = av->str();
-                if (opt.gameDisplay != "auto" && opt.gameDisplay != "wayland" &&
-                    opt.gameDisplay != "x11")
-                    opt.gameDisplay = "auto";
-                c.versionOptions[id] = std::move(opt);
-            }
-        }
-        if (c.version.empty()) c.version = "26.3";
-        if (c.arch.empty()) c.arch = detectArch();
-        if (c.memoryMb < 256) c.memoryMb = 256;
-        return c;
-    }
-    bool load(const fs::path& p, std::string& err) {
-        std::string text = fsx::readText(p, err);
-        if (!err.empty()) return false;
-        JValue j = mc263::jsonParse(text, err);
-        if (!err.empty()) return false;
-        *this = fromJson(j);
-        return true;
-    }
-    bool save(const fs::path& p, std::string& err) const {
-        if (!fsx::makeDirs(p.parent_path(), err)) return false;
-        return fsx::writeText(p, mc263::jsonDump(toJson()), err);
+    [[nodiscard]] Status save(const fs::path& p) const {
+        if (auto r = fsx::makeDirs(p.parent_path()); !r) return r;
+        return fsx::writeText(p, mc263::jsonDump(toJson()));
     }
     std::string xmxString() const { return "-Xmx" + std::to_string(memoryMb) + "M"; }
     std::string xmsString() const { return minMemoryMb > 0 ? "-Xms" + std::to_string(minMemoryMb) + "M" : ""; }
 };
+
+// 配置字段表：一次定义，读写共用；数组顺序即 JSON 键顺序（与旧输出完全一致）。
+struct ConfigField {
+    std::string_view name;
+    JValue (*encode)(const Config&);
+    void (*decode)(Config&, const JValue*);   // v 为空或类型不符时保持原值
+};
+
+inline constexpr std::array<ConfigField, 18> kConfigFields{{
+    {"version", [](const Config& c) { return JValue::stringV(c.version); },
+                 [](Config& c, const JValue* v) { if (v && v->isString()) c.version = v->str(); }},
+    {"username", [](const Config& c) { return JValue::stringV(c.username); },
+                  [](Config& c, const JValue* v) { if (v && v->isString()) c.username = v->str(); }},
+    {"javaPath", [](const Config& c) { return JValue::stringV(c.javaPath); },
+                  [](Config& c, const JValue* v) { if (v && v->isString()) c.javaPath = v->str(); }},
+    {"mirror", [](const Config& c) { return JValue::stringV(c.mirror); },
+                [](Config& c, const JValue* v) { if (v && v->isString()) c.mirror = v->str(); }},
+    {"arch", [](const Config& c) { return JValue::stringV(c.arch); },
+              [](Config& c, const JValue* v) { if (v && v->isString()) c.arch = v->str(); }},
+    {"gameDir", [](const Config& c) { return JValue::stringV(c.gameDir); },
+                 [](Config& c, const JValue* v) { if (v && v->isString()) c.gameDir = v->str(); }},
+    {"autoMemory", [](const Config& c) { return JValue::booleanV(c.autoMemory); },
+                    [](Config& c, const JValue* v) { if (v) c.autoMemory = v->boolean(true); }},
+    {"memoryMb", [](const Config& c) { return JValue::numberV(c.memoryMb); },
+                  [](Config& c, const JValue* v) { if (v) c.memoryMb = static_cast<int>(v->number(4096)); }},
+    {"minMemoryMb", [](const Config& c) { return JValue::numberV(c.minMemoryMb); },
+                     [](Config& c, const JValue* v) { if (v) c.minMemoryMb = static_cast<int>(v->number(0)); }},
+    {"jobs", [](const Config& c) { return JValue::numberV(c.jobs); },
+              [](Config& c, const JValue* v) { if (v) c.jobs = static_cast<int>(v->number(10)); }},
+    {"fabric", [](const Config& c) { return JValue::booleanV(c.fabric); },
+                [](Config& c, const JValue* v) { if (v) c.fabric = v->boolean(false); }},
+    {"profile", [](const Config& c) { return JValue::stringV(c.profile); },
+                 [](Config& c, const JValue* v) { if (v && v->isString()) c.profile = v->str(); }},
+    {"language", [](const Config& c) { return JValue::stringV(c.language); },
+                  [](Config& c, const JValue* v) { if (v && v->isString()) c.language = v->str(); }},
+    {"appliedLanguage", [](const Config& c) { return JValue::stringV(c.appliedLanguage); },
+                         [](Config& c, const JValue* v) { if (v && v->isString()) c.appliedLanguage = v->str(); }},
+    {"gameDisplay", [](const Config& c) { return JValue::stringV(c.gameDisplay); },
+                     [](Config& c, const JValue* v) { if (v && v->isString()) c.gameDisplay = v->str(); }},
+    {"themeSource", [](const Config& c) { return JValue::stringV(c.themeSource); },
+                     [](Config& c, const JValue* v) { if (v && v->isString()) c.themeSource = v->str(); }},
+    {"extraJvmArgs",
+     [](const Config& c) {
+         JValue a = JValue::arrayV();
+         for (const auto& s : c.extraJvmArgs) a.push(JValue::stringV(s));
+         return a;
+     },
+     [](Config& c, const JValue* v) {
+         if (v && v->isArray()) {
+             c.extraJvmArgs.clear();
+             for (const auto& x : v->array()) if (x.isString()) c.extraJvmArgs.push_back(x.str());
+         }
+     }},
+    {"components",
+     [](const Config& c) {
+         JValue a = JValue::arrayV();
+         for (const auto& s : c.components) a.push(JValue::stringV(s));
+         return a;
+     },
+     [](Config& c, const JValue* v) {
+         if (v && v->isArray()) {
+             c.components.clear();
+             for (const auto& x : v->array()) if (x.isString()) c.components.push_back(x.str());
+         }
+     }},
+}};
+
+inline void Config::normalize() {
+    // 枚举白名单：非法值一律回到 auto（旧行为）
+    if (themeSource != "auto" && themeSource != "system" && themeSource != "noctalia")
+        themeSource = "auto";
+    if (gameDisplay != "auto" && gameDisplay != "wayland" && gameDisplay != "x11")
+        gameDisplay = "auto";
+    for (auto& [id, opt] : versionOptions) {
+        if (opt.gameDisplay != "auto" && opt.gameDisplay != "wayland" && opt.gameDisplay != "x11")
+            opt.gameDisplay = "auto";
+    }
+    if (version.empty()) version = "26.3";
+    if (arch.empty()) arch = detectArch();
+    if (memoryMb < 256) memoryMb = 256;
+}
+
+inline JValue Config::toJson() const {
+    JValue j = JValue::objectV();
+    for (const ConfigField& f : kConfigFields) j.set(f.name, f.encode(*this));
+    // versionOptions 是 map<id, 结构体>，嵌套结构特殊，保留手写
+    JValue vo = JValue::objectV();
+    for (const auto& [id, opt] : versionOptions) {
+        JValue x = JValue::objectV();
+        JValue args = JValue::arrayV();
+        for (const auto& a : opt.extraJvmArgs) args.push(JValue::stringV(a));
+        x.set("extraJvmArgs", args);
+        x.set("language", JValue::stringV(opt.language));
+        x.set("gameDisplay", JValue::stringV(opt.gameDisplay));
+        x.set("appliedLanguage", JValue::stringV(opt.appliedLanguage));
+        vo.set(id, x);
+    }
+    j.set("versionOptions", vo);
+    return j;
+}
+
+inline Config Config::fromJson(const JValue& j) {
+    Config c;
+    for (const ConfigField& f : kConfigFields) f.decode(c, j.find(f.name));
+    const JValue* vo = j.find("versionOptions");
+    if (vo && vo->isObject()) {
+        for (const auto& [id, x] : vo->object()) {
+            VersionOptions opt;
+            if (const JValue* args = x.find("extraJvmArgs"); args && args->isArray())
+                for (const auto& v : args->array())
+                    if (v.isString()) opt.extraJvmArgs.push_back(v.str());
+            if (const JValue* lv = x.find("language"); lv && lv->isString()) opt.language = lv->str();
+            if (const JValue* gv = x.find("gameDisplay"); gv && gv->isString())
+                opt.gameDisplay = gv->str();
+            if (const JValue* av = x.find("appliedLanguage"); av && av->isString())
+                opt.appliedLanguage = av->str();
+            c.versionOptions[id] = std::move(opt);
+        }
+    }
+    c.normalize();
+    return c;
+}
 
 // 版本目录名：装了加载器就是 <版本>+<profile>
 inline std::string versionDirName(const Config& c) {
@@ -505,23 +601,23 @@ inline std::string loaderBase(const std::string& loader) {
     return loader == "quilt" ? "https://meta.quiltmc.org/v3" : "https://meta.fabricmc.net/v2";
 }
 
-inline bool loaderVersions(const std::string& loader, const fs::path& cacheDir,
-                           std::vector<LoaderVersion>& out, std::string& err) {
-    out.clear();
-    std::string text;
-    if (!mc263::dl::fetchText(loaderBase(loader) + "/versions/loader", "", cacheDir, 25, text, err)) return false;
-    std::string jerr;
-    JValue j = mc263::jsonParse(text, jerr);
-    if (!jerr.empty()) { err = "解析加载器版本失败: " + jerr; return false; }
-    if (!j.isArray()) { err = "加载器版本响应不是数组"; return false; }
-    for (const JValue& v : j.array()) {
+[[nodiscard]] inline Result<std::vector<LoaderVersion>> loaderVersions(std::string_view loader,
+                                                                      const fs::path& cacheDir) {
+    auto text = mc263::dl::fetchText(loaderBase(std::string(loader)) + "/versions/loader", "",
+                                     cacheDir, 25);
+    if (!text) return fail(text.error());
+    auto j = mc263::parseJson(*text);
+    if (!j) return fail("解析加载器版本失败: " + j.error());
+    if (!j->isArray()) return fail("加载器版本响应不是数组");
+    std::vector<LoaderVersion> out;
+    for (const JValue& v : j->array()) {
         LoaderVersion lv;
         if (const JValue* x = v.find("version"); x && x->isString()) lv.version = x->str();
         if (const JValue* st = v.find("stable"); st) lv.stable = st->boolean(false);
         if (!lv.version.empty()) out.push_back(std::move(lv));
     }
-    err.clear();
-    return !out.empty();
+    if (out.empty()) return fail("加载器版本列表为空");
+    return out;
 }
 
 // group:artifact:version[:classifier] -> Maven 仓库里的相对路径
@@ -541,33 +637,32 @@ inline std::string mavenPath(const std::string& coord) {
 }
 
 // 装 Fabric / Quilt 加载器：抓 profile json，与原版 json 合并后写入 versions/<ver>+<loader>/
-inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
-                          const std::string& loaderVer,
-                          const std::function<void(const std::string&)>& note, std::string& err) {
+[[nodiscard]] inline Status installLoader(const Layout& l, Config& c, std::string_view loader,
+                                         std::string_view loaderVer,
+                                         const std::function<void(const std::string&)>& note = {}) {
     // 下拉框可能把 26.3+fabric 整个目录名当成版本；安装时只取前面的原版号
     std::string baseVersion = c.version;
     if (const auto plus = baseVersion.find('+'); plus != std::string::npos)
         baseVersion.resize(plus);
     const fs::path vanilla = l.versionJson(baseVersion);
-    if (!fsx::isFile(vanilla)) {
-        err = "先下载原版 " + baseVersion + "（要用它的 json 作基底）";
-        return false;
-    }
-    const std::string base = loaderBase(loader);
-    std::string profText;
-    if (!mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer + "/profile/json",
-                              "", l.configDir / "cache", 30, profText, err))
-        return false;
-    std::string jerr;
-    JValue prof = mc263::jsonParse(profText, jerr);
-    if (!jerr.empty()) { err = "profile json 解析失败: " + jerr; return false; }
+    if (!fsx::isFile(vanilla))
+        return fail("先下载原版 " + baseVersion + "（要用它的 json 作基底）");
+    const std::string base = loaderBase(std::string(loader));
+    auto profText = mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer +
+                                            "/profile/json", "", l.configDir / "cache", 30);
+    if (!profText) return fail(profText.error());
+    auto profRes = mc263::parseJson(*profText);
+    if (!profRes) return fail("profile json 解析失败: " + profRes.error());
+    JValue prof = std::move(*profRes);
 
-    std::string baseText = fsx::readText(vanilla, err);
-    if (!err.empty()) return false;
-    JValue json = mc263::jsonParse(baseText, jerr);
-    if (!jerr.empty()) { err = "原版 json 解析失败: " + jerr; return false; }
+    auto baseRes = fsx::readText(vanilla);
+    if (!baseRes) return fail(baseRes.error());
+    std::string baseText = std::move(*baseRes);
+    auto jsonRes = mc263::parseJson(baseText);
+    if (!jsonRes) return fail("原版 json 解析失败: " + jsonRes.error());
+    JValue json = std::move(*jsonRes);
 
-    const std::string dirName = baseVersion + "+" + loader;
+    const std::string dirName = baseVersion + "+" + std::string(loader);
     if (const JValue* mc = prof.find("mainClass"); mc && mc->isString())
         json.set("mainClass", *mc);
     json.set("id", JValue::stringV(dirName));
@@ -605,22 +700,19 @@ inline bool installLoader(const Layout& l, Config& c, const std::string& loader,
 
     // 写入版本目录
     const fs::path dir = l.versionsDir / dirName;
-    if (!fsx::makeDirs(dir, err)) return false;
-    if (!fsx::writeText(dir / (dirName + ".json"), mc263::jsonDump(json), err)) return false;
+    if (auto r = fsx::makeDirs(dir); !r) return r;
+    if (auto r = fsx::writeText(dir / (dirName + ".json"), mc263::jsonDump(json)); !r) return r;
 
     if (note) note("下载加载器依赖 " + std::to_string(tasks.size()) + " 个");
-    std::vector<std::string> failures;
-    mc263::dl::runTasks(tasks, "", 8, 180, true, nullptr, failures);
-    if (!failures.empty()) {
-        err = "有 " + std::to_string(failures.size()) + " 个依赖下载失败，例如 " + failures.front();
-        return false;
-    }
+    const auto run = mc263::dl::runTasks(tasks, "", 8, 180, true);
+    if (!run.failures.empty())
+        return fail("有 " + std::to_string(run.failures.size()) + " 个依赖下载失败，例如 " +
+                    run.failures.front());
 
     c.version = baseVersion;
-    c.profile = loader;
+    c.profile = std::string(loader);
     c.fabric = (loader == "fabric");
-    err.clear();
-    return true;
+    return {};
 }
 
 // 从已安装的 <游戏版本>+<加载器>/<id>.json 里读出加载器版本（找不到就返回空）
@@ -628,14 +720,14 @@ inline std::string installedLoaderVersion(const Layout& l, const std::string& ga
                                           const std::string& loader) {
     std::string dirName = gameVersion;
     if (dirName.find('+') == std::string::npos) dirName += "+" + loader;
-    std::string rerr;
-    const std::string text = fsx::readText(l.versionJson(dirName), rerr);
-    if (!rerr.empty() || text.empty()) return {};
-    std::string jerr;
-    const JValue j = mc263::jsonParse(text, jerr);
-    if (!jerr.empty()) return {};
-    const std::string prefix =
-        loader == "quilt" ? "org.quiltmc:quilt-loader:" : "net.fabricmc:fabric-loader:";
+    auto text = fsx::readText(l.versionJson(dirName));
+    if (!text || text->empty()) return {};
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return {};
+    const JValue& j = *jr;
+    std::string prefix = "net.fabricmc:fabric-loader:";
+    if (loader == "quilt") prefix = "org.quiltmc:quilt-loader:";
+    else if (loader == "neoforge") prefix = "net.neoforged:neoforge:";
     const JValue* libs = j.find("libraries");
     if (!libs || !libs->isArray()) return {};
     for (const JValue& lib : libs->array()) {
@@ -659,15 +751,21 @@ struct JavaInfo {
     bool valid = false;
 };
 
-inline int captureJavaVersion(const fs::path& java, std::string& versionOut) {
+struct JavaVersion {
+    int major = 0;
+    std::string version;
+};
+
+// 跑 `<java> -version` 抓版本号；失败返回 nullopt（调用方按 major=0 / valid=false 处理）
+[[nodiscard]] inline std::optional<JavaVersion> captureJavaVersion(const fs::path& java) {
     int fds[2];
-    if (::pipe(fds) != 0) return -1;
+    if (::pipe(fds) != 0) return std::nullopt;
     std::vector<std::string> a = {java.string(), "-version"};
     std::vector<char*> av;
     for (auto& s : a) av.push_back(s.data());
     av.push_back(nullptr);
     pid_t pid = ::fork();
-    if (pid < 0) { ::close(fds[0]); ::close(fds[1]); return -1; }
+    if (pid < 0) { ::close(fds[0]); ::close(fds[1]); return std::nullopt; }
     if (pid == 0) {
         ::dup2(fds[1], STDOUT_FILENO);
         ::dup2(fds[1], STDERR_FILENO);
@@ -683,24 +781,27 @@ inline int captureJavaVersion(const fs::path& java, std::string& versionOut) {
     ::fclose(f);
     int st = 0;
     while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    versionOut = all.substr(0, all.find('\n'));
+
+    JavaVersion out;
+    out.version = all.substr(0, all.find('\n'));
     // 解析 "openjdk version \"25.0.1\"" / "java version \"1.8.0_412\""
-    size_t q = all.find('"');
+    const std::size_t q = all.find('"');
     if (q != std::string::npos) {
-        size_t e = all.find('"', q + 1);
+        const std::size_t e = all.find('"', q + 1);
         if (e != std::string::npos) {
             std::string v = all.substr(q + 1, e - q - 1);
-            versionOut = v;
-            size_t dot = v.find('.');
+            out.version = v;
+            const std::size_t dot = v.find('.');
             std::string first = dot == std::string::npos ? v : v.substr(0, dot);
             if (first == "1" && dot != std::string::npos) {
-                size_t d2 = v.find('.', dot + 1);
+                const std::size_t d2 = v.find('.', dot + 1);
                 first = d2 == std::string::npos ? v.substr(dot + 1) : v.substr(dot + 1, d2 - dot - 1);
             }
-            return std::atoi(first.c_str());
+            out.major = std::atoi(first.c_str());
+            return out;
         }
     }
-    return 0;
+    return out;   // 抓到了输出但没解析出版本号：major = 0
 }
 
 inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
@@ -744,9 +845,10 @@ inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
         seen.push_back(key);
         JavaInfo ji;
         ji.path = p;
-        std::string ver;
-        ji.major = captureJavaVersion(p, ver);
-        ji.version = ver;
+        if (auto jv = captureJavaVersion(p)) {
+            ji.major = jv->major;
+            ji.version = jv->version;
+        }
         ji.valid = ji.major > 0 && ::access(p.c_str(), X_OK) == 0;
         std::string ps = p.string();
         if (!c.javaPath.empty() && ps == c.javaPath) ji.source = "配置指定";
@@ -775,19 +877,18 @@ inline int javaMajorForVersionName(const std::string& v) {
 
 inline int requiredJavaMajor(const Layout& l, const std::string& version) {
     const int guess = javaMajorForVersionName(version);
-    std::string err;
-    const std::string text = fsx::readText(l.versionJson(version), err);
-    if (!err.empty()) return guess;
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return guess;
-    const JValue* jv = j.find("javaVersion");
+    auto text = fsx::readText(l.versionJson(version));
+    if (!text) return guess;
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return guess;
+    const JValue* jv = jr->find("javaVersion");
     const JValue* jm = jv ? jv->find("majorVersion") : nullptr;
     return jm ? static_cast<int>(jm->number(guess)) : guess;
 }
 
 // -------------------------------------------------------------- version ----
-inline bool libAllowed(const JValue& lib, const std::string& arch) {
-    const JValue* rules = lib.find("rules");
+// rules 求值：libraries 和 arguments 共用（os.name / os.arch / features 一律不满足）
+inline bool rulesAllow(const JValue* rules, const std::string& arch) {
     if (!rules || !rules->isArray() || rules->array().empty()) return true;
     bool allowed = false;
     for (const JValue& r : rules->array()) {
@@ -813,6 +914,45 @@ inline bool libAllowed(const JValue& lib, const std::string& arch) {
     return allowed;
 }
 
+inline bool libAllowed(const JValue& lib, const std::string& arch) {
+    return rulesAllow(lib.find("rules"), arch);
+}
+
+// 版本 json 的 arguments.jvm / arguments.game：元素可以是字符串，也可以是
+// { "rules": [...], "value": "x" | ["x","y"] }。Forge / NeoForge 的启动参数都在这里。
+inline std::vector<std::string> versionArguments(const JValue& versionJson, std::string_view key,
+                                               const std::string& arch) {
+    std::vector<std::string> out;
+    const JValue* args = versionJson.find("arguments");
+    const JValue* arr = args ? args->find(key) : nullptr;
+    if (!arr || !arr->isArray()) return out;
+    for (const JValue& e : arr->array()) {
+        if (e.isString()) { out.push_back(e.str()); continue; }
+        if (!e.isObject() || !rulesAllow(e.find("rules"), arch)) continue;
+        const JValue* v = e.find("value");
+        if (!v) continue;
+        if (v->isString()) out.push_back(v->str());
+        else if (v->isArray())
+            for (const JValue& x : v->array()) if (x.isString()) out.push_back(x.str());
+    }
+    return out;
+}
+
+inline void replaceAll(std::string& s, std::string_view from, std::string_view to) {
+    if (from.empty()) return;
+    std::size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos) {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+
+// 展开 ${xxx} 占位符；不认识的保持原样（宁可报错也不悄悄变成空参数）
+inline std::string expandLaunchArg(std::string s, const std::map<std::string, std::string>& vars) {
+    for (const auto& [k, v] : vars) replaceAll(s, "${" + k + "}", v);
+    return s;
+}
+
 struct VersionMeta {
     JValue json;
     std::string mainClass, assetIndex, id;
@@ -827,11 +967,11 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     VersionMeta m;
     const std::string vid = effectiveVersionId(l, c);
     fs::path vj = l.versionJson(vid);
-    std::string err;
-    std::string text = fsx::readText(vj, err);
-    if (!err.empty()) { m.error = "缺少版本 json: " + vj.string(); return m; }
-    m.json = mc263::jsonParse(text, err);
-    if (!err.empty()) { m.error = "版本 json 解析失败: " + err; return m; }
+    auto textRes = fsx::readText(vj);
+    if (!textRes) { m.error = "缺少版本 json: " + vj.string(); return m; }
+    auto parsed = mc263::parseJson(*textRes);
+    if (!parsed) { m.error = "版本 json 解析失败: " + parsed.error(); return m; }
+    m.json = std::move(*parsed);
     const JValue* id = m.json.find("id");
     m.id = id ? id->str() : c.version;
     const JValue* mc = m.json.find("mainClass");
@@ -892,6 +1032,457 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     return m;
 }
 
+// ------------------------------------------------------------- NeoForge ----
+// maven 根：官方 / bmclapi 镜像（bmclapi 的 /maven/ 同时镜像 neoforged 与 forge）
+inline std::string neoForgeMaven(const std::string& mirror) {
+    if (mirror == "bmclapi") return "https://bmclapi2.bangbang93.com/maven/";
+    return "https://maven.neoforged.net/releases/";
+}
+
+// NeoForge 版本号 = 去掉前导 1 的 MC 版本 + 补丁号：
+// 1.21 → 21.0.x   1.21.1 → 21.1.x   1.20.4 → 20.4.x   26.3 → 26.3.x
+inline std::string neoForgeVersionPrefix(const std::string& mcVersion) {
+    std::vector<int> parts;
+    std::size_t i = 0;
+    while (i < mcVersion.size()) {
+        while (i < mcVersion.size() && !std::isdigit(static_cast<unsigned char>(mcVersion[i]))) ++i;
+        int v = 0;
+        bool any = false;
+        while (i < mcVersion.size() && std::isdigit(static_cast<unsigned char>(mcVersion[i]))) {
+            v = v * 10 + (mcVersion[i] - '0');
+            ++i;
+            any = true;
+        }
+        if (any) parts.push_back(v);
+    }
+    if (parts.empty()) return {};
+    const std::size_t start = (parts[0] == 1 && parts.size() > 1) ? 1 : 0;
+    const int a = parts[start];
+    const int b = (start + 1 < parts.size()) ? parts[start + 1] : 0;
+    return std::to_string(a) + "." + std::to_string(b) + ".";
+}
+
+// 版本号比较：每段先比数字前缀，再比后缀（26.3.0.119 > 26.3.0.9 > 26.3.0.9-beta）
+inline int compareVersions(const std::string& a, const std::string& b) {
+    auto split = [](const std::string& s) {
+        std::vector<std::string> out;
+        std::size_t start = 0;
+        while (true) {
+            const auto dot = s.find('.', start);
+            out.push_back(s.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+            if (dot == std::string::npos) break;
+            start = dot + 1;
+        }
+        return out;
+    };
+    auto seg = [](const std::string& s, long long& num, std::string& rest) {
+        std::size_t i = 0;
+        num = 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+            num = num * 10 + (s[i] - '0');
+            ++i;
+        }
+        rest = s.substr(i);
+    };
+    const std::vector<std::string> pa = split(a), pb = split(b);
+    const std::size_t n = std::max(pa.size(), pb.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        long long xa = 0, xb = 0;
+        std::string ra, rb;
+        seg(i < pa.size() ? pa[i] : "0", xa, ra);
+        seg(i < pb.size() ? pb[i] : "0", xb, rb);
+        if (xa != xb) return xa < xb ? -1 : 1;
+        // 同样的数字：没有后缀（正式版）排在 -beta / -alpha 后面
+        if (ra != rb) {
+            if (ra.empty()) return 1;
+            if (rb.empty()) return -1;
+            return ra < rb ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+// NeoForge 版本清单：maven-metadata.xml 里按 MC 版本前缀过滤，新的在前
+[[nodiscard]] inline Result<std::vector<std::string>> neoForgeVersions(
+    const std::string& mcVersion, const std::string& mirror, const fs::path& cacheDir) {
+    const std::string url = neoForgeMaven(mirror) + "net/neoforged/neoforge/maven-metadata.xml";
+    auto text = mc263::dl::fetchText(url, mirror, cacheDir, 45);
+    if (!text) return fail("获取 NeoForge 版本清单失败: " + text.error());
+    std::vector<std::string> all;
+    const std::string open = "<version>", close = "</version>";
+    for (std::size_t p = 0; (p = text->find(open, p)) != std::string::npos;) {
+        p += open.size();
+        const auto e = text->find(close, p);
+        if (e == std::string::npos) break;
+        all.push_back(text->substr(p, e - p));
+        p = e + close.size();
+    }
+    const std::string prefix = neoForgeVersionPrefix(mcVersion);
+    std::vector<std::string> out;
+    for (auto& v : all)
+        if (v.starts_with(prefix)) out.push_back(std::move(v));
+    if (out.empty())
+        return fail("NeoForge 还没有适配 " + mcVersion + " 的版本（找的是 " + prefix + "*）");
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
+        return compareVersions(a, b) > 0;
+    });
+    return out;
+}
+
+// 安装 NeoForge：不再跑 Java 安装器 —— 安装器 jar 里就带 version.json，
+// 直接读出来和原版 json 合并（id = <mc>+neoforge，保留原版的 assetIndex / client jar），
+// 所有库交给自己的下载器（走镜像、SHA1 校验）。
+// 跑一个外部工具（java -jar ...），把 stdout/stderr 按行交给 onLine；超时直接杀。
+[[nodiscard]] inline Status runToolCaptured(const std::vector<std::string>& args,
+                                            const std::function<void(const std::string&)>& onLine,
+                                            int timeoutSec) {
+    if (args.empty()) return fail("空命令");
+    int fds[2];
+    if (::pipe(fds) != 0) return fail("pipe 失败");
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return fail("fork 失败");
+    }
+    if (pid == 0) {
+        ::dup2(fds[1], STDOUT_FILENO);
+        ::dup2(fds[1], STDERR_FILENO);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        std::vector<char*> av;
+        av.reserve(args.size() + 1);
+        for (const auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
+        av.push_back(nullptr);
+        ::execvp(av[0], av.data());
+        ::_exit(127);
+    }
+    ::close(fds[1]);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, timeoutSec));
+    std::string pending;
+    std::array<char, 4096> chunk{};
+    bool timedOut = false;
+    for (;;) {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(fds[0], &set);
+        timeval tv{0, 200000};
+        const int sel = ::select(fds[0] + 1, &set, nullptr, nullptr, &tv);
+        if (sel > 0) {
+            const ssize_t n = ::read(fds[0], chunk.data(), chunk.size());
+            if (n <= 0) break;
+            pending.append(chunk.data(), static_cast<std::size_t>(n));
+            std::size_t pos = 0;
+            while (true) {
+                const auto eol = pending.find('\n', pos);
+                if (eol == std::string::npos) break;
+                std::string line = pending.substr(pos, eol - pos);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (onLine && !line.empty()) onLine(line);
+                pos = eol + 1;
+            }
+            pending.erase(0, pos);
+        }
+        if (std::chrono::steady_clock::now() > deadline) {
+            timedOut = true;
+            ::kill(pid, SIGKILL);
+            break;
+        }
+    }
+    ::close(fds[0]);
+    if (onLine && !pending.empty()) onLine(pending);
+
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (timedOut) return fail("命令超时: " + args.front());
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        return fail("命令失败（exit " + std::to_string(code) + "）: " + args.front());
+    }
+    return {};
+}
+
+// FML 靠客户端 jar 的 MANIFEST 里 Minecraft-Dists / Minecraft-Dist 判断它能不能当客户端用；
+// NeoForge 的 installertools 生成 patched jar 时不写这两个属性，这里补上（整包重写）。
+[[nodiscard]] inline Status addMinecraftDistAttributes(const fs::path& jar, std::string_view dist) {
+    {
+        // 已经补过就跳过（重装/校验时别每次重写 39MB 的 jar）
+        mc263::zip::Archive probe;
+        if (auto r = probe.openFile(jar); r) {
+            for (const auto& e : probe.entries())
+                if (e.name == "META-INF/MANIFEST.MF") {
+                    if (auto data = probe.read(e)) {
+                        const std::string body(reinterpret_cast<const char*>(data->data()), data->size());
+                        if (body.find("Minecraft-Dists:") != std::string::npos) return {};
+                    }
+                    break;
+                }
+        }
+    }
+    mc263::zip::Archive ar;
+    if (auto r = ar.openFile(jar); !r) return fail("打开 " + jar.string() + " 失败: " + r.error());
+    fs::path tmp = jar;
+    tmp += ".rewrite";
+    mc263::zip::Writer w;
+    if (auto r = w.open(tmp); !r) return r;
+
+    bool seenManifest = false;
+    for (const auto& e : ar.entries()) {
+        auto data = ar.read(e);
+        if (!data) return fail("读 " + e.name + " 失败: " + data.error());
+        std::string body(reinterpret_cast<const char*>(data->data()), data->size());
+        if (e.name == "META-INF/MANIFEST.MF") {
+            seenManifest = true;
+            if (body.find("Minecraft-Dists:") == std::string::npos) {
+                const std::string add = "Minecraft-Dists: " + std::string(dist) + "\r\n" +
+                                        "Minecraft-Dist: " + std::string(dist) + "\r\n";
+                const auto sep = body.find("\r\n\r\n");
+                if (sep != std::string::npos) body.insert(sep + 2, add);
+                else {
+                    if (!body.empty() && !body.ends_with("\r\n")) body += "\r\n";
+                    body += add;
+                }
+            }
+        }
+#ifdef MC263_WITH_ZLIB
+        const auto raw = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+        if (auto r = w.addBytesDeflate(e.name, raw, e.unixMode); !r) return r;
+#else
+        if (auto r = w.addBytes(e.name, body, e.unixMode); !r) return r;
+#endif
+    }
+    ar.close();
+    if (!seenManifest) return fail("jar 里没有 META-INF/MANIFEST.MF: " + jar.string());
+    if (auto r = w.finish(); !r) return r;
+    std::error_code ec;
+    fs::rename(tmp, jar, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return fail("替换 patched jar 失败: " + jar.string());
+    }
+    return {};
+}
+
+// 安装 NeoForge：不跑图形安装器，但也不只是读 version.json ——
+// NeoForge 需要一个 patched 客户端 jar（FML 靠它的 Minecraft-Dists 属性 + NeoForge 类判定客户端），
+// 这个 jar 由安装器里的 installertools 生成。流程：
+//   安装器 jar → version.json（主类 / arguments / 库）+ install_profile.json（installertools 与 universal）
+//   → 跑 installertools PROCESS_MINECRAFT_JAR 生成 patched jar → 补 manifest
+//   → 合并出 <mc>+neoforge 的版本 json → 自己的下载器按镜像下所有库。
+[[nodiscard]] inline Result<fs::path> installNeoForge(
+    const Layout& l, Config& c, std::string_view mcVersion, std::string_view neoVersion,
+    const std::function<void(const std::string&)>& note = {}) {
+    const std::string mc(mcVersion), ver(neoVersion);
+    const fs::path vanillaPath = l.versionJson(mc);
+    if (!fsx::isFile(vanillaPath)) return fail("先下载原版 " + mc + "（NeoForge 要用它的 json 作基底）");
+    auto vanillaText = fsx::readText(vanillaPath);
+    if (!vanillaText) return fail(vanillaText.error());
+    auto vanillaRes = mc263::parseJson(*vanillaText);
+    if (!vanillaRes) return fail("原版 json 解析失败: " + vanillaRes.error());
+
+    const fs::path cache = l.configDir / "cache";
+    if (auto r = fsx::makeDirs(cache); !r) return fail(r.error());
+    const fs::path installer = cache / ("neoforge-" + ver + "-installer.jar");
+    if (!fsx::isFile(installer)) {
+        const std::string url = neoForgeMaven(c.mirror) + "net/neoforged/neoforge/" + ver +
+                                "/neoforge-" + ver + "-installer.jar";
+        if (note) note("下载 NeoForge 安装器 " + ver);
+        auto one = mc263::dl::fetchOne({url, installer, "", 0644, "neoforge-installer.jar"}, c.mirror, 300, false);
+        if (!one) return fail("下载 NeoForge 安装器失败: " + one.error().message);
+    }
+
+    // 1) 从安装器里取 version.json / install_profile.json / client.lzma
+    mc263::zip::Archive ar;
+    if (auto r = ar.openFile(installer); !r) return fail("打不开 NeoForge 安装器: " + r.error());
+    auto readEntry = [&](std::string_view name) -> Result<std::string> {
+        for (const auto& e : ar.entries())
+            if (e.name == name) {
+                auto data = ar.read(e);
+                if (!data) return fail("读取 " + std::string(name) + " 失败: " + data.error());
+                return std::string(reinterpret_cast<const char*>(data->data()), data->size());
+            }
+        return fail("安装器里没有 " + std::string(name));
+    };
+    auto versionText = readEntry("version.json");
+    if (!versionText) return fail(versionText.error());
+    auto profileText = readEntry("install_profile.json");
+    if (!profileText) return fail(profileText.error());
+    auto lzmaRes = [&]() -> Result<std::vector<std::uint8_t>> {
+        for (const auto& e : ar.entries())
+            if (e.name == "data/client.lzma") return ar.read(e);
+        return fail("安装器里没有 data/client.lzma");
+    }();
+    if (!lzmaRes) return fail(lzmaRes.error());
+    const fs::path lzma = cache / ("neoforge-" + ver + "-client.lzma");
+    {
+        std::ofstream out(lzma, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(lzmaRes->data()),
+                  static_cast<std::streamsize>(lzmaRes->size()));
+        if (!out) return fail("写 client.lzma 失败: " + lzma.string());
+    }
+    ar.close();
+
+    auto profRes = mc263::parseJson(*versionText);
+    if (!profRes) return fail("NeoForge version.json 解析失败: " + profRes.error());
+    const JValue& prof = *profRes;
+    auto ipRes = mc263::parseJson(*profileText);
+    if (!ipRes) return fail("NeoForge install_profile.json 解析失败: " + ipRes.error());
+    const JValue& ip = *ipRes;
+
+    // 2) install_profile 里的 installertools / universal
+    const JValue* toolLib = nullptr;
+    const JValue* universalLib = nullptr;
+    if (const JValue* libs = ip.find("libraries"); libs && libs->isArray())
+        for (const JValue& lib : libs->array()) {
+            const JValue* nm = lib.find("name");
+            if (!nm || !nm->isString()) continue;
+            if (nm->str().starts_with("net.neoforged.installertools:")) toolLib = &lib;
+            if (nm->str().starts_with("net.neoforged:neoforge:")) universalLib = &lib;
+        }
+    if (!toolLib) return fail("install_profile 里没有 installertools");
+
+    auto libDest = [&](const JValue& lib) -> Result<fs::path> {
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        const JValue* path = art ? art->find("path") : nullptr;
+        if (!path || !path->isString() || path->str().empty()) return fail("库缺少 artifact path");
+        return l.librariesDir / path->str();
+    };
+    auto ensureLib = [&](const JValue& lib, const char* what) -> Status {
+        auto dest = libDest(lib);
+        if (!dest) return fail(dest.error());
+        if (fsx::isFile(*dest)) return {};
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        const JValue* url = art ? art->find("url") : nullptr;
+        const JValue* sha = art ? art->find("sha1") : nullptr;
+        if (!url || !url->isString()) return fail(std::string("库缺少下载地址: ") + what);
+        if (note) note(std::string("下载 ") + what);
+        auto one = mc263::dl::fetchOne({url->str(), *dest, sha ? sha->str() : "", 0644, what}, c.mirror, 300, false);
+        if (!one) return fail(std::string("下载 ") + what + " 失败: " + one.error().message);
+        return {};
+    };
+    if (auto r = ensureLib(*toolLib, "installertools"); !r) return fail(r.error());
+    auto toolPath = libDest(*toolLib);
+    if (!toolPath) return fail(toolPath.error());
+
+    // 3) 需要 Java 来跑 installertools
+    JavaInfo java;
+    if (!c.javaPath.empty() && fsx::isFile(c.javaPath)) {
+        java.path = c.javaPath;
+        java.valid = true;
+        if (auto v = captureJavaVersion(java.path)) {
+            java.major = v->major;
+            java.version = v->version;
+        }
+    } else {
+        for (const auto& j : findJava(l, c))
+            if (j.valid) { java = j; break; }
+    }
+    const int need = requiredJavaMajor(l, mc);
+    if (!java.valid || java.major < need)
+        return fail("安装 NeoForge 需要 Java >= " + std::to_string(need) +
+                    "（要跑 installertools 生成客户端 jar），当前没有达标的运行时");
+
+    // 4) 生成 patched 客户端 jar 并补 Minecraft-Dists
+    const std::string patchedCoord = "net.neoforged:minecraft-client-patched:" + ver;
+    const std::string patchedRel = mavenPath(patchedCoord);
+    if (patchedRel.empty()) return fail("拼不出 patched jar 的 maven 路径");
+    const fs::path patched = l.librariesDir / patchedRel;
+    if (auto r = fsx::makeDirs(patched.parent_path()); !r) return fail(r.error());
+    if (note) note("生成 NeoForge patched 客户端 jar（installertools）");
+    const std::vector<std::string> toolArgs = {
+        java.path.string(), "-jar", toolPath->string(),
+        "--task", "PROCESS_MINECRAFT_JAR", "--no-mod-manifest",
+        "--input", l.versionJar(mc).string(),
+        "--output", patched.string(),
+        "--extract-libraries-to", l.librariesDir.string() + "/",
+        "--apply-patches", lzma.string(),
+    };
+    if (auto r = runToolCaptured(toolArgs, note ? note : std::function<void(const std::string&)>{}, 300); !r)
+        return fail("生成 patched 客户端失败: " + r.error());
+    if (!fsx::isFile(patched)) return fail("installertools 没有产出 " + patched.string());
+    if (auto r = addMinecraftDistAttributes(patched, "client"); !r)
+        return fail("给 patched jar 补 Minecraft-Dists 失败: " + r.error());
+
+    // 5) 合并版本 json：原版为底 + NeoForge 的 mainClass/arguments/库 + patched + universal
+    JValue out = *vanillaRes;
+    out.set("id", JValue::stringV(mc + "+neoforge"));
+    if (const JValue* mcMain = prof.find("mainClass"); mcMain && mcMain->isString())
+        out.set("mainClass", *mcMain);
+    if (const JValue* args = prof.find("arguments"); args && args->isObject())
+        out.set("arguments", *args);
+
+    JValue libs = JValue::arrayV();
+    std::set<std::string> seen;
+    auto pushLibs = [&](const JValue& list) {
+        if (!list.isArray()) return;
+        for (const JValue& lib : list.array()) {
+            if (!libAllowed(lib, c.arch)) continue;
+            const JValue* nm = lib.find("name");
+            if (nm && nm->isString() && !seen.insert(nm->str()).second) continue;
+            libs.push(lib);
+        }
+    };
+    if (const JValue* neoLibs = prof.find("libraries")) pushLibs(*neoLibs);
+    if (universalLib) {
+        JValue one = JValue::arrayV();
+        one.push(*universalLib);
+        pushLibs(one);
+    }
+    {
+        // patched 是本机生成的，没有下载地址；只提供 path 供 classpath 用
+        JValue entry = JValue::objectV();
+        entry.set("name", JValue::stringV(patchedCoord));
+        JValue art = JValue::objectV();
+        art.set("path", JValue::stringV(patchedRel));
+        art.set("url", JValue::stringV(""));
+        art.set("sha1", JValue::stringV(""));
+        art.set("size", JValue::numberV(0));
+        JValue dl = JValue::objectV();
+        dl.set("artifact", std::move(art));
+        entry.set("downloads", std::move(dl));
+        libs.push(std::move(entry));
+    }
+    if (const JValue* baseLibs = out.find("libraries")) pushLibs(*baseLibs);
+    out.set("libraries", libs);  // 后面还要按 libs 建下载任务，别 move
+
+    const std::string dirName = mc + "+neoforge";
+    const fs::path dir = l.versionsDir / dirName;
+    if (auto r = fsx::makeDirs(dir); !r) return fail(r.error());
+    const fs::path target = dir / (dirName + ".json");
+    if (auto r = fsx::writeText(target, mc263::jsonDump(out)); !r) return fail(r.error());
+
+    // 6) 加载器的库不归 downloadAll 管（它只按原版 json 下 jar/libraries/assets/runtime），
+    //    这里和 installLoader 一样自己下；已存在的按 SHA1 跳过。
+    std::vector<mc263::dl::Task> tasks;
+    for (const JValue& lib : libs.array()) {
+        const JValue* d = lib.find("downloads");
+        const JValue* art = d ? d->find("artifact") : nullptr;
+        if (!art) continue;
+        const JValue* path = art->find("path");
+        const JValue* url = art->find("url");
+        const JValue* sha = art->find("sha1");
+        if (!path || !url || path->str().empty() || url->str().empty()) continue;
+        tasks.push_back({url->str(), l.librariesDir / path->str(), sha ? sha->str() : "", 0644,
+                         path->str()});
+    }
+    if (note) note("下载 NeoForge 依赖 " + std::to_string(tasks.size()) + " 个");
+    const auto run = mc263::dl::runTasks(tasks, c.mirror, 8, 300, true);
+    if (!run.failures.empty())
+        return fail("有 " + std::to_string(run.failures.size()) +
+                    " 个 NeoForge 依赖下载失败，例如 " + run.failures.front());
+
+    c.version = mc;
+    c.profile = "neoforge";
+    c.fabric = false;
+    if (note) note("NeoForge " + ver + " 已写入 " + target.filename().string());
+    return target;
+}
+
+// 从已安装的 <游戏版本>+<加载器>/<id>.json 里读出加载器版本（找不到就返回空）
 // ------------------------------------------------------------ 兼容性查验 ----
 struct CheckItem {
     std::string name;
@@ -904,9 +1495,8 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
                                             bool checkNetwork = false) {
     std::vector<CheckItem> out;
     auto add = [&](std::string n, bool ok, std::string d) { out.push_back({std::move(n), ok, std::move(d)}); };
-    std::string perr;
-    bool pathOk = l.writable(perr);
-    add("路径安全", pathOk, pathOk ? "游戏目录与配置目录均在允许的沙箱内" : perr);
+    const Status wr = l.writable();
+    add("路径安全", wr.has_value(), wr ? "游戏目录与配置目录均在允许的沙箱内" : wr.error());
 
     std::string machine;
     struct utsname u{};
@@ -996,28 +1586,27 @@ struct LaunchPlan {
     bool ok() const { return error.empty() && !argv.empty(); }
 };
 
-inline bool extractNatives(const std::vector<fs::path>& jars, const fs::path& dir, std::string& err) {
-    if (!fsx::makeDirs(dir, err)) return false;
+[[nodiscard]] inline Status extractNatives(std::span<const fs::path> jars, const fs::path& dir) {
+    if (auto r = fsx::makeDirs(dir); !r) return r;
     for (const auto& jar : jars) {
         if (!fsx::isFile(jar)) continue;
         mc263::zip::Archive ar;
-        if (!ar.openFile(jar, err)) { err.clear(); continue; }
+        if (!ar.openFile(jar)) continue;   // 打不开的 jar 跳过（natives 不是必需件）
         for (const auto& e : ar.entries()) {
-            std::string name = e.name;
-            size_t slash = name.find_last_of('/');
-            std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+            const std::string& name = e.name;
+            const std::size_t slash = name.find_last_of('/');
+            const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
             if (base.find(".so") == std::string::npos) continue;
-            std::vector<uint8_t> data;
-            std::string e2;
-            if (!ar.read(e, data, e2)) continue;
-            fs::path out = dir / base;
+            auto data = ar.read(e);
+            if (!data) continue;
+            const fs::path out = dir / base;
             std::ofstream f(out, std::ios::binary);
-            if (f) { f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())); }
+            if (f) f.write(reinterpret_cast<const char*>(data->data()),
+                           static_cast<std::streamsize>(data->size()));
             ::chmod(out.c_str(), 0755);
         }
     }
-    err.clear();
-    return true;
+    return {};
 }
 
 inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaInfo& java) {
@@ -1026,16 +1615,18 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     if (!java.valid) { p.error = "没有可用的 Java 运行时"; return p; }
     VersionMeta vm = loadVersion(l, c);
     if (!vm.ok()) { p.error = vm.error; return p; }
-    std::string err;
-    if (!l.ensure(err)) { p.error = "无法创建运行目录: " + err; return p; }
+    if (auto r = l.ensure(); !r) { p.error = "无法创建运行目录: " + r.error(); return p; }
     fs::path natives = l.nativesDir / effectiveVersionId(l, c);
-    if (!extractNatives(vm.nativeJars, natives, err)) { p.error = err; return p; }
+    if (auto r = extractNatives(vm.nativeJars, natives); !r) { p.error = r.error(); return p; }
 
     // 版本隔离（始终开启，不提供关闭）：每个版本自己的 gameDir，存档 / mods / 资源包互不影响
     const fs::path isolated = isolatedGameDir(l, c);
-    if (!fsx::makeDirs(isolated, err)) { p.error = "无法创建版本目录: " + err; return p; }
+    if (auto r = fsx::makeDirs(isolated); !r) { p.error = "无法创建版本目录: " + r.error(); return p; }
     for (const char* sub : {"mods", "saves", "resourcepacks", "shaderpacks", "logs"}) {
-        if (!fsx::makeDirs(isolated / sub, err)) { p.error = "无法创建 " + std::string(sub) + ": " + err; return p; }
+        if (auto r = fsx::makeDirs(isolated / sub); !r) {
+            p.error = "无法创建 " + std::string(sub) + ": " + r.error();
+            return p;
+        }
     }
     p.workDir = isolated;
 
@@ -1050,6 +1641,31 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         p.argv.push_back(c.xmxString());
     }
     for (const auto& a : c.extraJvmArgs) p.argv.push_back(a);
+
+    // Forge / NeoForge 的 version json 自带 arguments.jvm / game（占位符按官方约定展开）
+    const std::map<std::string, std::string> vars = {
+        {"classpath", p.classpath},
+        {"classpath_separator", ":"},
+        {"library_directory", l.librariesDir.string()},
+        {"version_name", vm.id},
+        {"game_directory", isolated.string()},
+        {"assets_root", l.assetsDir.string()},
+        {"assets_index_name", vm.assetIndex},
+        {"auth_player_name", c.username.empty() ? "Player" : c.username},
+        {"auth_access_token", "0"},
+        {"auth_session", "0"},
+        {"user_type", "legacy"},
+        {"version_type", "release"},
+        {"launcher_name", "mc263"},
+        {"launcher_version", "26.3"},
+        {"user_properties", "{}"},
+        {"game_assets", (l.assetsDir / "virtual" / "legacy").string()},
+        {"resolution_width", "854"},
+        {"resolution_height", "480"},
+    };
+    for (const auto& a : versionArguments(vm.json, "jvm", c.arch))
+        p.argv.push_back(expandLaunchArg(a, vars));
+
     p.argv.push_back("-Djava.library.path=" + natives.string());
     p.argv.push_back("-Dorg.lwjgl.librarypath=" + natives.string());
     p.argv.push_back("-Djna.tmpdir=" + natives.string());
@@ -1068,6 +1684,8 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         "--userType", "legacy",
         "--versionType", "release",
     });
+    for (const auto& a : versionArguments(vm.json, "game", c.arch))
+        p.argv.push_back(expandLaunchArg(a, vars));
     return p;
 }
 
@@ -1112,17 +1730,17 @@ struct DownloadResult {
     std::string error;
 };
 
-inline std::vector<std::string> onlineVersions(const std::string& mirror,
-                                               const fs::path& cacheDir,
-                                               bool snapshots, size_t limit,
-                                               std::string& err) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cacheDir, 30, text, err)) return {};
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return {};
+[[nodiscard]] inline Result<std::vector<std::string>> onlineVersions(std::string_view mirror,
+                                                                    const fs::path& cacheDir,
+                                                                    bool snapshots,
+                                                                    std::size_t limit) {
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     std::string(mirror), cacheDir, 30);
+    if (!text) return fail(text.error());
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return fail(jr.error());
     std::vector<std::string> out;
-    const JValue* vs = j.find("versions");
+    const JValue* vs = jr->find("versions");
     if (vs && vs->isArray()) {
         const size_t cap = limit == 0 ? (snapshots ? 30 : 20) : limit;
         for (const JValue& v : vs->array()) {
@@ -1135,30 +1753,30 @@ inline std::vector<std::string> onlineVersions(const std::string& mirror,
             if (out.size() >= cap) break;
         }
     }
+    if (out.empty()) return fail("版本清单里没有可用版本");
     return out;
 }
 
-inline std::string latestSnapshot(const std::string& mirror, const fs::path& cacheDir,
-                                  std::string& err) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cacheDir, 30, text, err)) return {};
-    JValue j = mc263::jsonParse(text, err);
-    if (!err.empty()) return {};
-    const JValue* latest = j.find("latest");
+[[nodiscard]] inline Result<std::string> latestSnapshot(std::string_view mirror,
+                                                       const fs::path& cacheDir) {
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     std::string(mirror), cacheDir, 30);
+    if (!text) return fail(text.error());
+    auto jr = mc263::parseJson(*text);
+    if (!jr) return fail(jr.error());
+    const JValue* latest = jr->find("latest");
     const JValue* snap = latest ? latest->find("snapshot") : nullptr;
-    return snap ? snap->str() : std::string{};
+    if (!snap || !snap->isString()) return fail("版本清单里没有 latest.snapshot");
+    return snap->str();
 }
 
-// 版本/资源清单只下载一次，失败时返回 false 并保留可读错误。
-inline bool fetchManifest(const std::string& mirror, const fs::path& cache, JValue& out,
-                          std::string& err, const mc263::dl::CancelFn& cancelled = {}) {
-    std::string text;
-    if (!mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-                              mirror, cache, 60, text, err, cancelled))
-        return false;
-    out = mc263::jsonParse(text, err);
-    return err.empty();
+// 版本/资源清单只下载一次；解析失败就把错误原样带出。
+[[nodiscard]] inline Result<JValue> fetchManifest(std::string_view mirror, const fs::path& cache,
+                                                  std::stop_token stop = {}) {
+    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                                     std::string(mirror), cache, 60, stop);
+    if (!text) return fail(text.error());
+    return mc263::parseJson(*text);
 }
 
 inline std::string baseGameVersion(std::string v) {
@@ -1169,19 +1787,19 @@ inline std::string baseGameVersion(std::string v) {
 inline DownloadResult downloadAll(const Layout& l, const Config& c,
                                   const ProgressFn& onProgress,
                                   const DownloadOptions& opt = {},
-                                  const mc263::dl::CancelFn& cancelled = {}) {
+                                  std::stop_token stop = {}) {
     DownloadResult result;
+    if (auto r = l.ensure(); !r) { result.error = r.error(); return result; }
     std::string err;
-    if (!l.ensure(err)) { result.error = err; return result; }
     fs::path cache = l.configDir / "cache";
-    if (!fsx::makeDirs(cache, err)) { result.error = err; return result; }
+    if (auto r = fsx::makeDirs(cache); !r) { result.error = r.error(); return result; }
     const std::set<std::string> comps(c.components.begin(), c.components.end());
     auto want = [&](const char* k) { return comps.contains(k); };
     std::atomic<size_t> downloaded{0}, cached{0}, failed{0};
     bool cancelHit = false;
     const size_t jobs = std::max(1, std::min(16, c.jobs));
 
-    auto isCancelled = [&] { return cancelHit || (cancelled && cancelled()); };
+    auto isCancelled = [&] { return cancelHit || stop.stop_requested(); };
     auto emit = [&](const char* stage, const std::string& label, bool ok, const std::string& note) {
         if (onProgress) onProgress({stage, label, note, 1, 1, ok});
     };
@@ -1198,19 +1816,15 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     auto run = [&](const char* stage, std::vector<mc263::dl::Task>& tasks,
                    bool onlyMissing) -> size_t {
         if (tasks.empty()) return 0;
-        std::vector<std::string> failures;
-        bool stageCancelled = false;
-        auto cb = [&](size_t d, size_t t, const std::string& label, bool ok,
-                      const std::string& note) {
-            if (note == "cached") cached.fetch_add(1);
-            else if (ok) downloaded.fetch_add(1);
-            if (onProgress) onProgress({stage, label, note, d, t, ok});
+        auto cb = [&](const mc263::dl::TaskProgress& p) {
+            if (p.note == "cached") cached.fetch_add(1);
+            else if (p.ok) downloaded.fetch_add(1);
+            if (onProgress) onProgress({stage, p.label, p.note, p.done, p.total, p.ok});
         };
-        const size_t f = mc263::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing,
-                                             cb, failures, cancelled, &stageCancelled);
-        if (stageCancelled || isCancelled()) cancelHit = true;
-        failed.fetch_add(f);
-        return f;
+        const auto outcome = mc263::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing, cb, stop);
+        if (outcome.cancelled || isCancelled()) cancelHit = true;
+        failed.fetch_add(outcome.failed);
+        return outcome.failed;
     };
 
     // 任务构造：install 与 verify 共用，避免两套路径规则漂移。
@@ -1274,13 +1888,14 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     // ------------------------------------------------------------ verify ----
     if (opt.mode == DownloadMode::Verify) {
         const std::string wanted = baseGameVersion(c.version);
-        std::string vtext = fsx::readText(l.versionJson(wanted), err);
-        if (!err.empty() || vtext.empty()) {
+        auto vtextRes = fsx::readText(l.versionJson(wanted));
+        if (!vtextRes || vtextRes->empty()) {
             result.error = "本地没有 " + wanted + " 的版本 json，先下载这个版本再校验";
             return finish();
         }
-        JValue vj = mc263::jsonParse(vtext, err);
-        if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
+        auto vjRes = mc263::parseJson(*vtextRes);
+        if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
+        JValue vj = std::move(*vjRes);
         const JValue* aid = vj.find("assetIndex");
         const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
         const fs::path idxPath = l.assetsDir / "indexes" / (assetId + ".json");
@@ -1296,7 +1911,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         }
         auto verifyPhase = [&](const char* stage, std::vector<mc263::dl::Task>& tasks) {
             if (tasks.empty()) return;
-            auto pr = mc263::dl::probeTasks(tasks, jobs, cancelled,
+            auto pr = mc263::dl::probeTasks(tasks, jobs, stop,
                 [&](size_t checked, size_t total, size_t bad) {
                     emit(stage, "校验 " + std::to_string(checked) + "/" + std::to_string(total) +
                                     "，异常 " + std::to_string(bad), true, "");
@@ -1312,9 +1927,11 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         if (cancelHit) return finish();
 
         if (want("assets") && aid && fsx::isFile(idxPath)) {
-            std::string idxText = fsx::readText(idxPath, err);
-            JValue idx = mc263::jsonParse(idxText, err);
-            if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
+            auto idxRes = fsx::readText(idxPath);
+            if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
+            auto idxParsed = mc263::parseJson(*idxRes);
+            if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
+            JValue idx = std::move(*idxParsed);
             std::vector<mc263::dl::Task> objects;
             addAssets(objects, idx, opt.limit);
             verifyPhase("assets", objects);
@@ -1331,12 +1948,13 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
 
     // ----------------------------------------------------------- install ----
     // 1) 版本清单与版本 json
-    JValue manifest;
-    if (!fetchManifest(c.mirror, cache, manifest, err, cancelled)) {
-        if (cancelled && cancelled()) cancelHit = true;
-        result.error = "版本清单下载失败: " + err;
+    auto manifestRes = fetchManifest(c.mirror, cache, stop);
+    if (!manifestRes) {
+        if (stop.stop_requested()) cancelHit = true;
+        result.error = "版本清单下载失败: " + manifestRes.error();
         return finish();
     }
+    const JValue& manifest = *manifestRes;
     std::string wanted = baseGameVersion(c.version);
     if (wanted == "latest" || wanted == "latest-snapshot") {
         const JValue* latest = manifest.find("latest");
@@ -1364,9 +1982,11 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         return finish();
     }
 
-    std::string vtext = fsx::readText(l.versionJson(wanted), err);
-    JValue vj = mc263::jsonParse(vtext, err);
-    if (!err.empty()) { result.error = "版本 json 解析失败: " + err; return finish(); }
+    auto vtextRes = fsx::readText(l.versionJson(wanted));
+    if (!vtextRes) { result.error = "版本 json 读取失败: " + vtextRes.error(); return finish(); }
+    auto vjRes = mc263::parseJson(*vtextRes);
+    if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
+    JValue vj = std::move(*vjRes);
     const JValue* aid = vj.find("assetIndex");
     const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
     emit("version", "已解析版本 " + wanted + " / assetIndex " + assetId, true, "");
@@ -1390,9 +2010,11 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             if (!cancelHit) result.error = "asset index 下载失败";
             return finish();
         }
-        std::string idxText = fsx::readText(idxPath, err);
-        JValue idx = mc263::jsonParse(idxText, err);
-        if (!err.empty()) { result.error = "asset index 解析失败: " + err; return finish(); }
+        auto idxRes = fsx::readText(idxPath);
+        if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
+        auto idxParsed = mc263::parseJson(*idxRes);
+        if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
+        JValue idx = std::move(*idxParsed);
         std::vector<mc263::dl::Task> tasks;
         addAssets(tasks, idx, opt.limit);
         run("assets", tasks, true);
@@ -1400,35 +2022,48 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     }
 
     // 4) Mojang 官方 Java 运行时
-    if (want("runtime") && c.arch != "aarch64") {
-        std::string rtText;
-        if (!mc263::dl::fetchText("https://launchermeta.mojang.com/v1/products/java-runtime/"
-                                  "2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json",
-                                  c.mirror, cache, 60, rtText, err, cancelled)) {
-            if (cancelled && cancelled()) cancelHit = true;
-            result.error = "JRE 清单下载失败: " + err;
+    // 平台键以 all.json 实际内容为准（2026-12 实测）：
+    //   gamecore / linux / linux-i386 / mac-os / mac-os-arm64 /
+    //   windows-arm64 / windows-x64 / windows-x86
+    // 所以：arm64 的 Linux 没有官方运行时（跳过，用系统 Java）；
+    //       macOS 是 mac-os-arm64 / mac-os —— 原来写死 "linux" 会让 mac 永远装不上 JRE。
+    std::string rtKey;
+#if defined(__APPLE__)
+    rtKey = c.arch == "aarch64" ? "mac-os-arm64" : "mac-os";
+#else
+    rtKey = c.arch == "aarch64" ? "" : "linux";
+#endif
+    if (want("runtime") && !rtKey.empty()) {
+        auto rtText = mc263::dl::fetchText(
+            "https://launchermeta.mojang.com/v1/products/java-runtime/"
+            "2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json", c.mirror, cache, 60, stop);
+        if (!rtText) {
+            if (stop.stop_requested()) cancelHit = true;
+            result.error = "JRE 清单下载失败: " + rtText.error();
             return finish();
         }
-        JValue rt = mc263::jsonParse(rtText, err);
-        if (!err.empty()) { result.error = "JRE 清单解析失败: " + err; return finish(); }
+        auto rtRes = mc263::parseJson(*rtText);
+        if (!rtRes) { result.error = "JRE 清单解析失败: " + rtRes.error(); return finish(); }
+        JValue rt = std::move(*rtRes);
         const JValue* jv = vj.find("javaVersion");
         const JValue* cmpName = jv ? jv->find("component") : nullptr;
         const std::string component = cmpName ? cmpName->str() : "java-runtime-epsilon";
-        const JValue* plat = rt.find("linux");
+        const JValue* plat = rt.find(rtKey);
         const JValue* cmp = plat ? plat->find(component) : nullptr;
         const JValue* first = (cmp && cmp->isArray() && !cmp->array().empty())
             ? &cmp->array()[0] : nullptr;
         const JValue* mf = first ? first->find("manifest") : nullptr;
         const JValue* murl = mf ? mf->find("url") : nullptr;
         if (!murl) { result.error = "找不到 " + component + " 的运行时清单"; return finish(); }
-        std::string mfText;
-        if (!mc263::dl::fetchText(murl->str(), c.mirror, cache, 60, mfText, err, cancelled)) {
-            if (cancelled && cancelled()) cancelHit = true;
-            result.error = "运行时文件清单下载失败: " + err;
+        auto mfText = mc263::dl::fetchText(murl->str(), c.mirror, cache, 60, stop);
+        if (!mfText) {
+            if (stop.stop_requested()) cancelHit = true;
+            result.error = "运行时文件清单下载失败: " + mfText.error();
             return finish();
         }
-        JValue files = mc263::jsonParse(mfText, err);
-        if (!err.empty()) { result.error = "运行时文件清单解析失败: " + err; return finish(); }
+        auto filesRes = mc263::parseJson(*mfText);
+        if (!filesRes) { result.error = "运行时文件清单解析失败: " + filesRes.error(); return finish(); }
+        JValue files = std::move(*filesRes);
         const JValue* fobj = files.find("files");
         fs::path rtRoot = l.runtimeDir / component;
         std::vector<mc263::dl::Task> tasks;
@@ -1436,7 +2071,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             for (const auto& kv : fobj->object()) {
                 const JValue* type = kv.second.find("type");
                 const std::string t = type ? type->str() : "file";
-                if (t == "directory") { fsx::makeDirs(rtRoot / kv.first, err); continue; }
+                if (t == "directory") { (void)fsx::makeDirs(rtRoot / kv.first); continue; }
                 const JValue* downloads = kv.second.find("downloads");
                 const JValue* raw = downloads ? downloads->find("raw") : nullptr;
                 const JValue* u = raw ? raw->find("url") : nullptr;
@@ -1490,23 +2125,23 @@ inline std::vector<LocalEntry> listEntries(const fs::path& dir) {
 }
 
 // 启用/禁用：filename <-> filename.disabled
-inline bool setEntryEnabled(const fs::path& p, bool on, std::string& err) {
+[[nodiscard]] inline Status setEntryEnabled(const fs::path& p, bool on) {
     const std::string cur = p.string();
     const bool isDisabled = p.extension() == ".disabled";
-    if (on && !isDisabled) { err.clear(); return true; }
-    if (!on && isDisabled) { err.clear(); return true; }
-    fs::path target = on ? fs::path(cur.substr(0, cur.size() - std::string(".disabled").size()))
-                         : fs::path(cur + ".disabled");
+    if (on && !isDisabled) return {};
+    if (!on && isDisabled) return {};
+    const fs::path target =
+        on ? fs::path(cur.substr(0, cur.size() - std::string(".disabled").size()))
+           : fs::path(cur + ".disabled");
     std::error_code ec;
     fs::rename(p, target, ec);
-    if (ec) { err = "重命名失败: " + ec.message(); return false; }
-    err.clear();
-    return true;
+    if (ec) return fail("重命名失败: " + ec.message());
+    return {};
 }
 
 // 启动日志：<noteDir>/launch-<标签>-<YYYYmmdd-HHMMSS>.log
-inline fs::path newLogPath(const fs::path& noteDir, const std::string& tag, std::string& err) {
-    if (!fsx::makeDirs(noteDir, err)) return {};
+[[nodiscard]] inline Result<fs::path> newLogPath(const fs::path& noteDir, std::string_view tag) {
+    if (auto r = fsx::makeDirs(noteDir); !r) return fail(r.error());
     std::string safe;
     for (char c : tag) safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '-');
     if (safe.empty()) safe = "mc263";
@@ -1575,20 +2210,18 @@ inline bool pathInside(const fs::path& child, const fs::path& parent) {
     return c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == '/';
 }
 
-// 挪进回收站；moved 返回落点（trash/<时间戳>/data/<名字>）
-inline bool moveToTrash(const fs::path& src, const fs::path& root, fs::path& moved,
-                        std::string& err) {
-    err.clear();
+// 挪进回收站；成功返回落点（trash/<时间戳>/data/<名字>）
+[[nodiscard]] inline Result<fs::path> moveToTrash(const fs::path& src, const fs::path& root) {
     std::error_code ec;
-    if (src.empty() || src.filename().empty()) { err = "路径不合法"; return false; }
-    if (!fs::exists(src, ec)) { err = "目标不存在"; return false; }
-    if (pathInside(src, root)) { err = "源路径已经在回收站里"; return false; }
-    if (!fsx::makeDirs(root, err)) return false;
+    if (src.empty() || src.filename().empty()) return fail("路径不合法");
+    if (!fs::exists(src, ec)) return fail("目标不存在");
+    if (pathInside(src, root)) return fail("源路径已经在回收站里");
+    if (auto r = fsx::makeDirs(root); !r) return fail(r.error());
 
     const std::string stamp = trashStamp();
     fs::path dir = root / stamp;
     for (int i = 2; fs::exists(dir, ec); ++i) dir = root / (stamp + "-" + std::to_string(i));
-    if (!fsx::makeDirs(dir / "data", err)) return false;
+    if (auto r = fsx::makeDirs(dir / "data"); !r) return fail(r.error());
     {
         std::ofstream o(dir / "origin.txt");
         o << fs::absolute(src).parent_path().string() << "\n";
@@ -1603,16 +2236,14 @@ inline bool moveToTrash(const fs::path& src, const fs::path& root, fs::path& mov
         else
             fs::copy_file(src, target, fs::copy_options::overwrite_existing, ec2);
         if (ec2) {
-            err = "移动到回收站失败: " + ec2.message();
             std::error_code ign;
             fs::remove_all(dir, ign);
-            return false;
+            return fail("移动到回收站失败: " + ec2.message());
         }
         std::error_code ign;
         fs::remove_all(src, ign);
     }
-    moved = target;
-    return true;
+    return target;
 }
 
 inline std::vector<TrashItem> listTrash(const fs::path& root) {
@@ -1634,8 +2265,8 @@ inline std::vector<TrashItem> listTrash(const fs::path& root) {
         t.name = t.payload.filename().string();
         t.isDir = fs::is_directory(t.payload, ec2);
         t.size = t.isDir ? fsx::dirSize(t.payload) : fsx::fileSize(t.payload);
-        std::string oerr;
-        std::string origin = fsx::readText(t.dir / "origin.txt", oerr);
+        std::string origin;
+        if (auto r = fsx::readText(t.dir / "origin.txt"); r) origin = std::move(*r);
         while (!origin.empty() && (origin.back() == '\n' || origin.back() == '\r')) origin.pop_back();
         if (!origin.empty()) t.origin = fs::path(origin);
         t.original = t.origin.empty() ? t.payload : t.origin / t.name;
@@ -1647,12 +2278,11 @@ inline std::vector<TrashItem> listTrash(const fs::path& root) {
 }
 
 // 恢复：目标已存在就加 " (2)" 后缀，绝不覆盖
-inline bool restoreTrash(const TrashItem& item, std::string& err) {
-    err.clear();
+[[nodiscard]] inline Status restoreTrash(const TrashItem& item) {
     std::error_code ec;
-    if (!fs::exists(item.payload, ec)) { err = "回收站里找不到这个文件"; return false; }
+    if (!fs::exists(item.payload, ec)) return fail("回收站里找不到这个文件");
     const fs::path destDir = item.origin.empty() ? item.payload.parent_path() : item.origin;
-    if (!fsx::makeDirs(destDir, err)) return false;
+    if (auto r = fsx::makeDirs(destDir); !r) return fail(r.error());
     fs::path dest = destDir / item.name;
     for (int i = 2; fs::exists(dest, ec); ++i) {
         const std::string stem = item.payload.stem().string();
@@ -1666,13 +2296,13 @@ inline bool restoreTrash(const TrashItem& item, std::string& err) {
             fs::copy(item.payload, dest, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec2);
         else
             fs::copy_file(item.payload, dest, fs::copy_options::overwrite_existing, ec2);
-        if (ec2) { err = "恢复失败: " + ec2.message(); return false; }
+        if (ec2) return fail("恢复失败: " + ec2.message());
         std::error_code ign;
         fs::remove_all(item.payload, ign);
     }
     std::error_code ign;
     fs::remove_all(item.dir, ign);
-    return true;
+    return {};
 }
 
 inline uint64_t trashSize(const fs::path& root) {
@@ -1710,11 +2340,10 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
     return text;
 }
 
-inline fs::path collectCrashReport(const Layout& l, const std::string& versionTag,
-                                   const fs::path& launchLog, int exitCode, std::string& err) {
-    err.clear();
+[[nodiscard]] inline Result<fs::path> collectCrashReport(const Layout& l, std::string_view versionTag,
+                                                        const fs::path& launchLog, int exitCode) {
     const fs::path noteDir = l.gameDir / "note";
-    if (!fsx::makeDirs(noteDir, err)) return {};
+    if (auto r = fsx::makeDirs(noteDir); !r) return fail(r.error());
 
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
@@ -1738,16 +2367,16 @@ inline fs::path collectCrashReport(const Layout& l, const std::string& versionTa
     auto addFile = [&out](const fs::path& p, const char* title) {
         std::error_code ec;
         if (p.empty() || !fs::is_regular_file(p, ec)) return;
-        std::string rerr;
-        const std::string text = fsx::readText(p, rerr);
-        if (text.empty() && !rerr.empty()) return;
+        auto textRes = fsx::readText(p);
+        if (!textRes) return;
+        const std::string& text = *textRes;
         const std::string tail = tailLines(text, 200);
         out << "\n===== " << title << ": " << p.string();
         if (tail.size() < text.size()) out << "（只保留最后 200 行）";
         out << " =====\n" << tail << "\n";
     };
 
-    const fs::path vdir = l.versionDir(versionTag);
+    const fs::path vdir = l.versionDir(std::string(versionTag));
     addFile(launchLog, "本次启动日志");
     addFile(vdir / "logs" / "latest.log", "游戏日志");
     for (const fs::path& dir : {vdir, l.gameDir, l.gameDir / "logs"}) {
@@ -1777,7 +2406,7 @@ inline fs::path collectCrashReport(const Layout& l, const std::string& versionTa
     const fs::path outPath = noteDir / ("crash-" + safe + "-" + stamp + ".txt");
     {
         std::ofstream o(outPath);
-        if (!o) { err = "写不了 " + outPath.string(); return {}; }
+        if (!o) return fail("写不了 " + outPath.string());
         o << out.str();
     }
 
@@ -1806,15 +2435,15 @@ inline std::string effectiveGameLanguage(const Config& c) {
 
 // Minecraft 以 options.txt 里的 lang: 为准，--language 只在没有 options.txt 时起作用。
 // 所以要把启动器选的语言写进当前版本目录的 options.txt；其他行原样保留。
-inline bool applyGameLanguage(const fs::path& isolated, const std::string& lang, std::string& err) {
-    if (lang.empty()) { err = "语言为空"; return false; }
-    if (!fsx::makeDirs(isolated, err)) return false;
+[[nodiscard]] inline Status applyGameLanguage(const fs::path& isolated, std::string_view lang) {
+    if (lang.empty()) return fail("语言为空");
+    if (auto r = fsx::makeDirs(isolated); !r) return fail(r.error());
     const fs::path f = isolated / "options.txt";
     std::vector<std::string> lines;
     std::error_code ec;
     if (fs::is_regular_file(f, ec)) {
         std::ifstream in(f);
-        if (!in) { err = "读不了 " + f.string(); return false; }
+        if (!in) return fail("读不了 " + f.string());
         std::string line;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -1823,14 +2452,14 @@ inline bool applyGameLanguage(const fs::path& isolated, const std::string& lang,
     }
     bool replaced = false;
     for (auto& l : lines) {
-        if (l.rfind("lang:", 0) == 0) { l = "lang:" + lang; replaced = true; }
+        if (l.rfind("lang:", 0) == 0) { l = "lang:" + std::string(lang); replaced = true; }
     }
-    if (!replaced) lines.push_back("lang:" + lang);
+    if (!replaced) lines.push_back("lang:" + std::string(lang));
     std::ofstream out(f, std::ios::trunc);
-    if (!out) { err = "写不了 " + f.string(); return false; }
+    if (!out) return fail("写不了 " + f.string());
     for (const auto& l : lines) out << l << '\n';
-    err.clear();
-    return true;
+
+    return {};
 }
 
 // ------------------------------------------------------ 主题来源（Noctalia）----

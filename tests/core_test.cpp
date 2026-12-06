@@ -9,10 +9,19 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <span>
 #include <string>
+#include <sys/stat.h>
 
 namespace fs = std::filesystem;
 using namespace mc263::core;
+
+// 标准基线自检：用特性宏判断，不写死 __cplusplus 数值（Clang 23 只给 202400L）
+static_assert(__cplusplus > 202302L, "需要 C++26 草案以上");
+#if !defined(__cpp_lib_expected) || !defined(__cpp_lib_print) || \
+    !defined(__cpp_lib_jthread) || !defined(__cpp_lib_inplace_vector)
+#  error "需要 libstdc++ 16（Debian 14 / GCC 16.2+）：<expected>/<print>/<stop_token>/<inplace_vector>"
+#endif
 
 static int passed = 0;
 static void check(bool ok, const std::string& name) {
@@ -47,7 +56,9 @@ int main() {
     check(l.gameDir == root / "minecraft", "布局：游戏目录在应用目录下");
     check(l.configDir == root / ".mc263", "布局：配置目录为 .mc263");
     std::string err;
-    check(l.ensure(err), "目录创建成功且通过路径守卫：" + err);
+    const auto ensured = l.ensure();
+    if (!ensured) err = ensured.error();
+    check(ensured.has_value(), "目录创建成功且通过路径守卫：" + err);
     check(fs::is_directory(l.versionsDir) && fs::is_directory(l.configDir), "子目录已建立");
 
     // 2) 配置往返
@@ -57,9 +68,13 @@ int main() {
     c.gameDir = (root / "gd").string();
     c.extraJvmArgs = {"-Dtest.flag=1"};
     c.components = {"jar", "assets"};
-    check(c.save(l.configFile, err), "配置保存：" + err);
+    const auto saved = c.save(l.configFile);
+    if (!saved) err = saved.error();
+    check(saved.has_value(), "配置保存：" + err);
     Config c2;
-    check(c2.load(l.configFile, err), "配置读取：" + err);
+    const auto loaded = c2.load(l.configFile);
+    if (!loaded) err = loaded.error();
+    check(loaded.has_value(), "配置读取：" + err);
     check(c2.username == "Steve" && c2.memoryMb == 6144 && c2.minMemoryMb == 1024,
           "配置字段往返一致");
     check(c2.fabric && c2.jobs == 12 && c2.mirror == "bmclapi", "布尔与数值字段一致");
@@ -159,23 +174,21 @@ int main() {
          "description":"现代渲染优化","downloads":12345678},
         {"project_id":"DDEEFF","slug":"lithium","title":"Lithium","author":"jellysquid3",
          "description":"服务端/客户端逻辑优化","downloads":9876543}]})";
-    std::vector<mc263::modrinth::Hit> hits;
-    std::string merr;
-    check(mc263::modrinth::parseSearch(searchJson, hits, merr) && hits.size() == 2 &&
-              hits[0].id == "AABBCC" && hits[0].title == "Sodium" &&
-              hits[0].downloads == 12345678,
+    auto hitsRes = mc263::modrinth::parseSearch(searchJson);
+    check(hitsRes && hitsRes->size() == 2 && (*hitsRes)[0].id == "AABBCC" &&
+              (*hitsRes)[0].title == "Sodium" && (*hitsRes)[0].downloads == 12345678,
           "Modrinth 搜索响应解析");
 
     const std::string verJson = R"([{"id":"ver1","name":"Sodium 0.6","version_number":"0.6.0",
         "version_type":"release","game_versions":["26.3"],"loaders":["fabric"],
         "files":[{"url":"https://cdn/x.jar","filename":"sodium-0.6.jar","size":2048,
                   "primary":true,"hashes":{"sha1":"abc123"}}]}])";
-    std::vector<mc263::modrinth::Version> mvers;
-    check(mc263::modrinth::parseVersions(verJson, mvers, merr) && mvers.size() == 1 &&
-              mvers[0].gameVersions.size() == 1 && mvers[0].loaders[0] == "fabric" &&
-              mvers[0].versionType == "release" &&
-              mc263::modrinth::primaryFile(mvers[0]) != nullptr &&
-              mc263::modrinth::primaryFile(mvers[0])->sha1 == "abc123",
+    auto mversRes = mc263::modrinth::parseVersions(verJson);
+    check(mversRes && mversRes->size() == 1 && (*mversRes)[0].gameVersions.size() == 1 &&
+              (*mversRes)[0].loaders[0] == "fabric" &&
+              (*mversRes)[0].versionType == "release" &&
+              mc263::modrinth::primaryFile((*mversRes)[0]) != nullptr &&
+              mc263::modrinth::primaryFile((*mversRes)[0])->sha1 == "abc123",
           "Modrinth 版本响应解析");
     check(mc263::modrinth::urlEncode("a b/c") == "a%20b%2Fc", "Modrinth 查询参数转义");
 
@@ -189,20 +202,18 @@ int main() {
         }
         big += "}}";
 
-        std::string jerr;
         const auto t0 = std::chrono::steady_clock::now();
-        JValue j = mc263::jsonParse(big, jerr);
+        auto jr = mc263::parseJson(big);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
-        const JValue* objs = j.find("objects");
-        check(jerr.empty() && objs && objs->object().size() == 20000,
-              "JSON：2 万 key 对象解析完整");
+        const JValue* objs = jr ? jr->find("objects") : nullptr;
+        check(jr && objs && objs->object().size() == 20000, "JSON：2 万 key 对象解析完整");
         check(ms < 5000, "JSON：2 万 key 解析没有退化成 O(n²)（" +
                              std::to_string(ms) + " ms）");
 
-        JValue dup = mc263::jsonParse(R"({"a":1,"a":2,"b":3})", jerr);
-        const JValue* a = dup.find("a");
-        check(jerr.empty() && a && a->number() == 2 && dup.object().size() == 2,
+        auto dup = mc263::parseJson(R"({"a":1,"a":2,"b":3})");
+        const JValue* a = dup ? dup->find("a") : nullptr;
+        check(dup && a && a->number() == 2 && dup->object().size() == 2,
               "JSON：重复 key 仍然后值覆盖");
     }
 
@@ -267,8 +278,15 @@ Cached:          2097152 kB
     check(old.availableMb == old.freeMb + old.cachedMb,
           "内存：无 MemAvailable 的老内核用 free + cache 估算");
     MemInfo live = readMemInfo();
+#if defined(__APPLE__)
+    // Darwin 走 sysctl + host_statistics64，没有 MemAvailable：check 的是"自洽"
+    check(live.totalMb > 0 && live.availableMb > 0 && live.availableMb <= live.totalMb &&
+              live.usedMb + live.availableMb == live.totalMb,
+          "内存：本机内存实况可读且口径自洽（Darwin: sysctl + vm_statistics64）");
+#else
     check(live.totalMb > 0 && live.availableMb > 0 && live.availableMb <= live.totalMb,
           "内存：本机 /proc/meminfo 可读且口径自洽");
+#endif
 
     // 9) 各版本要求的 Java 主版本（26.x=25，1.20+=21，1.17~1.19=17，更早=8）
     check(javaMajorForVersionName("26.3") == 25, "Java 要求：26.3 → 25");
@@ -292,10 +310,9 @@ Cached:          2097152 kB
                 {"file_name": "some-non-modrinth-mod.jar", "dependency_type": "required"}
             ]
         }])";
-        std::vector<mc263::modrinth::Version> vs;
-        std::string err;
-        check(mc263::modrinth::parseVersions(kVer, vs, err) && vs.size() == 1,
-              "Modrinth：版本数组解析");
+        auto vsRes = mc263::modrinth::parseVersions(kVer);
+        check(vsRes && vsRes->size() == 1, "Modrinth：版本数组解析");
+        const auto& vs = *vsRes;
         check(vs[0].dependencies.size() == 3, "Modrinth：dependencies 全部保留");
         check(vs[0].dependencies[0].projectId == "P1" && vs[0].dependencies[0].versionId == "depv" &&
                   vs[0].dependencies[0].type == "required",
@@ -349,19 +366,18 @@ broken = "not-a-color"
 
     // 11) 只读安装（ELF 在 /usr/bin）时的布局：数据根必须当沙箱根
     {
-        std::string err;
         Layout data = Layout::at("/tmp/mc263-layout-test");
-        check(data.writable(err), "布局：数据根自身可写");
+        check(data.writable().has_value(), "布局：数据根自身可写");
         Layout same =
             Layout::at("/tmp/mc263-layout-test", "/tmp/mc263-layout-test/minecraft");
-        check(same.writable(err), "布局：游戏目录在数据根之下时可写");
+        check(same.writable().has_value(), "布局：游戏目录在数据根之下时可写");
         Layout bad =
             Layout::detect("/usr/bin/mc263-qt", "/tmp/mc263-layout-test/minecraft");
-        check(!bad.writable(err), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
+        check(!bad.writable().has_value(), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
         Layout homePick = Layout::at("/tmp/mc263-layout-test", "/home/bus/Games/mc263");
-        check(homePick.writable(err), "布局：用户显式选在 ~ 下的游戏目录允许写入");
+        check(homePick.writable().has_value(), "布局：用户显式选在 ~ 下的游戏目录允许写入");
         Layout danger = Layout::at("/tmp/mc263-layout-test", "/etc/mc263");
-        check(!danger.writable(err), "布局：显式选 /etc 仍然拒绝");
+        check(!danger.writable().has_value(), "布局：显式选 /etc 仍然拒绝");
     }
 
     // 12) 加载器版本（26.3+fabric）要用父版本的 client jar
@@ -410,13 +426,14 @@ broken = "not-a-color"
         check(bName == "b.jar" && bDisabled, "文件管理：.disabled 显示为禁用且名称去掉后缀");
 
         fs::path bPath = d / "b.jar.disabled";
-        check(setEntryEnabled(bPath, true, e), "文件管理：启用（去 .disabled）");
+        check(setEntryEnabled(bPath, true).has_value(), "文件管理：启用（去 .disabled）");
         check(fs::exists(d / "b.jar") && !fs::exists(bPath), "文件管理：启用后文件已改名");
-        check(setEntryEnabled(d / "b.jar", false, e), "文件管理：禁用（加 .disabled）");
+        check(setEntryEnabled(d / "b.jar", false).has_value(), "文件管理：禁用（加 .disabled）");
         check(fs::exists(bPath), "文件管理：禁用后文件带 .disabled");
 
         fs::path note = root / "note";
-        fs::path logPath = newLogPath(note, "26.3+fabric", e);
+        auto logRes = newLogPath(note, "26.3+fabric");
+        const fs::path logPath = logRes ? *logRes : fs::path{};
         check(!logPath.empty() && fs::is_directory(note), "日志：note 目录会创建");
         check(logPath.filename().string().rfind("launch-26.3-fabric-", 0) == 0,
               "日志：文件名含版本标签与时间");
@@ -436,8 +453,8 @@ broken = "not-a-color"
         fs::create_directories(saves / "My World" / "region", ec);
         { std::ofstream o(saves / "My World" / "level.dat"); o << "level-data"; }
 
-        fs::path moved;
-        check(moveToTrash(saves / "My World", trash, moved, e), "回收站：世界移入成功 " + e);
+        auto movedRes = moveToTrash(saves / "My World", trash);
+        check(movedRes.has_value(), "回收站：世界移入成功 " + movedRes.error_or(""));
         check(!fs::exists(saves / "My World"), "回收站：原位置已清空");
         auto items = listTrash(trash);
         check(items.size() == 1 && items[0].isDir && items[0].name == "My World",
@@ -445,24 +462,26 @@ broken = "not-a-color"
         check(items[0].original == saves / "My World", "回收站：记录了原始路径");
         check(items[0].size >= 10, "回收站：统计出条目大小");
 
-        check(restoreTrash(items[0], e), "回收站：恢复成功 " + e);
+        const auto restored = restoreTrash(items[0]);
+        check(restored.has_value(), "回收站：恢复成功 " + restored.error_or(""));
         check(fs::exists(saves / "My World" / "level.dat"), "回收站：文件回到原处");
         check(listTrash(trash).empty(), "回收站：恢复后条目消失");
 
         // 原位置被占用时恢复，不能覆盖
-        check(moveToTrash(saves / "My World", trash, moved, e), "回收站：再次移入");
+        check(moveToTrash(saves / "My World", trash).has_value(), "回收站：再次移入");
         fs::create_directories(saves / "My World", ec);
         { std::ofstream o(saves / "My World" / "level.dat"); o << "new-level"; }
         auto again = listTrash(trash);
-        check(again.size() == 1 && restoreTrash(again[0], e), "回收站：同名时恢复不覆盖 " + e);
+        check(again.size() == 1 && restoreTrash(again[0]).has_value(),
+              "回收站：同名时恢复不覆盖");
         check(fs::exists(saves / "My World" / "level.dat") &&
                   fs::exists(saves / "My World (2)" / "level.dat"),
               "回收站：重名自动加序号，两份都在");
 
         // 已经在回收站里的东西不能再套一层
-        check(moveToTrash(saves / "My World (2)", trash, moved, e), "回收站：第三次移入");
+        check(moveToTrash(saves / "My World (2)", trash).has_value(), "回收站：第三次移入");
         auto third = listTrash(trash);
-        check(third.size() == 1 && !moveToTrash(third[0].payload, trash, moved, e),
+        check(third.size() == 1 && !moveToTrash(third[0].payload, trash).has_value(),
               "回收站：拒绝把回收站里的东西再移进去");
 
         uint64_t freed = 0;
@@ -475,7 +494,7 @@ broken = "not-a-color"
     {
         std::string e;
         Layout cl = Layout::at(root / "crash", "");
-        cl.ensure(e);
+        (void)cl.ensure();
         const auto vdir = cl.versionDir("26.3");
         fs::create_directories(vdir / "logs", ec);
         fs::create_directories(vdir / "crash-reports", ec);
@@ -486,10 +505,13 @@ broken = "not-a-color"
         fs::create_directories(cl.gameDir / "note", ec);
         { std::ofstream o(launchLog); o << "launcher line\n"; }
 
-        const auto rep = collectCrashReport(cl, "26.3", launchLog, 1, e);
-        check(!rep.empty() && fs::is_regular_file(rep), "崩溃摘要：文件已生成 " + e);
-        std::string rerr;
-        const std::string text = fsx::readText(rep, rerr);
+        auto repRes = collectCrashReport(cl, "26.3", launchLog, 1);
+        check(repRes && fs::is_regular_file(*repRes),
+              "崩溃摘要：文件已生成 " + repRes.error_or(""));
+        const fs::path rep = repRes ? *repRes : fs::path{};
+        auto textRes = fsx::readText(rep);
+        check(textRes.has_value(), "崩溃摘要：能读回 " + textRes.error_or(""));
+        const std::string& text = *textRes;
         check(text.find("退出码 : 1") != std::string::npos, "崩溃摘要：包含退出码");
         check(text.find("launcher line") != std::string::npos, "崩溃摘要：包含本次启动日志");
         check(text.find("line-b") != std::string::npos, "崩溃摘要：包含 latest.log");
@@ -533,7 +555,7 @@ broken = "not-a-color"
     {
         Layout ll = Layout::at(root / "launcher");
         std::string e;
-        ll.ensure(e);
+        (void)ll.ensure();
         fs::create_directories(ll.versionDir("26.3"), ec);
         { std::ofstream o(ll.versionJson("26.3")); o << kFakeVersion; }
         Config cc;
@@ -561,16 +583,20 @@ broken = "not-a-color"
         fs::path gd = root / "langtest";
         fs::create_directories(gd, ec);
         { std::ofstream o(gd / "options.txt"); o << "fov:70\nlang:en_us\nfoo:1\n"; }
-        check(applyGameLanguage(gd, "zh_cn", e), "语言：写入 options.txt 成功");
-        const std::string text = fsx::readText(gd / "options.txt", e);
+        const auto langWrote = applyGameLanguage(gd, "zh_cn");
+        check(langWrote.has_value(), "语言：写入 options.txt 成功 " + langWrote.error_or(""));
+        auto textRes = fsx::readText(gd / "options.txt");
+        check(textRes.has_value(), "语言：options.txt 能读回");
+        const std::string& text = *textRes;
         check(text.find("lang:zh_cn") != std::string::npos, "语言：lang 行被改成 zh_cn");
         check(text.find("fov:70") != std::string::npos && text.find("foo:1") != std::string::npos,
               "语言：其他设置行原样保留");
         check(text.find("lang:en_us") == std::string::npos, "语言：不再有 en_us");
 
         fs::path fresh = root / "langfresh";
-        check(applyGameLanguage(fresh, "ja_jp", e), "语言：没有 options.txt 时直接创建");
-        check(fsx::readText(fresh / "options.txt", e).find("lang:ja_jp") != std::string::npos,
+        check(applyGameLanguage(fresh, "ja_jp").has_value(), "语言：没有 options.txt 时直接创建");
+        auto freshText = fsx::readText(fresh / "options.txt");
+        check(freshText && freshText->find("lang:ja_jp") != std::string::npos,
               "语言：新文件里是 ja_jp");
 
         Config lc;
@@ -578,6 +604,237 @@ broken = "not-a-color"
         check(effectiveGameLanguage(lc) == "en_us", "语言：显式设置优先");
         lc.language.clear();
         check(effectiveGameLanguage(lc) == detectSystemLanguage(), "语言：空则跟随系统");
+    }
+
+    // 16) 沙箱根探测锚点（旧 bug：探测 src/build_263.cpp，永远失败）+ expected 错误路径
+    {
+        const fs::path repo = fs::current_path();
+        check(mc263::safe::defaultSandboxRoot() == mc263::safe::normalize(repo),
+              "沙箱：仓库根下探测到仓库根（旧锚点 src/build_263.cpp 不存在，永远退化成 cwd）");
+
+        setenv("MC263_SANDBOX_ROOT", "/tmp/mc263-sandbox-env", 1);
+        check(mc263::safe::defaultSandboxRoot() ==
+                  mc263::safe::normalize(fs::path("/tmp/mc263-sandbox-env")),
+              "沙箱：MC263_SANDBOX_ROOT 优先");
+        unsetenv("MC263_SANDBOX_ROOT");
+
+        mc263::safe::Policy pol;
+        pol.sandboxRoot = repo;
+        auto denied = mc263::safe::checkWrite("/etc/mc263-test.conf", pol);
+        check(!denied && denied.error().find("拒绝写入受保护目录") != std::string::npos,
+              "沙箱：/etc 被拒且消息不变");
+        auto inside = mc263::safe::checkWrite(repo / "minecraft" / "x.txt", pol);
+        check(inside && *inside == mc263::safe::normalize(repo / "minecraft" / "x.txt"),
+              "沙箱：沙箱内的写入目标放行并规范化");
+
+        // fs_util：错误路径 + humanSize 必须与旧输出逐字一致
+        auto missing = mc263::fsx::readText(repo / "build" / "no-such-file-263.json");
+        check(!missing && missing.error().find("无法读取") != std::string::npos,
+              "fs_util：缺文件返回错误且含路径");
+        check(mc263::fsx::humanSize(512) == "512 B", "fs_util：humanSize 512 B");
+        check(mc263::fsx::humanSize(1024) == "1.0 KB", "fs_util：humanSize 1024 → 1.0 KB");
+        check(mc263::fsx::humanSize(1536) == "1.5 KB", "fs_util：humanSize 1536 → 1.5 KB");
+        check(mc263::fsx::humanSize(1048576) == "1.0 MB", "fs_util：humanSize 1 MiB → 1.0 MB");
+        check(mc263::fsx::humanSize(1073741824) == "1.0 GB", "fs_util：humanSize 1 GiB → 1.0 GB");
+
+        // 路径上已有同名普通文件时，makeDirs 必须失败而不是静默成功
+        const fs::path clash = root / "dirtest" / "as-file";
+        fs::create_directories(clash.parent_path(), ec);
+        { std::ofstream o(clash); o << "x"; }
+        auto bad = mc263::fsx::makeDirs(clash);
+        check(!bad && bad.error().find("创建目录失败") != std::string::npos,
+              "fs_util：文件当目录用时报错");
+
+        // Config::load 的 expected 错误路径：不存在 / 非法 JSON 都返回错误而非崩溃
+        Config nc;
+        check(!nc.load(root / "no-such-config.json").has_value(), "Config::load：缺文件返回错误");
+        { std::ofstream o(root / "bad-config.json"); o << "{ bad json"; }
+        check(!nc.load(root / "bad-config.json").has_value(), "Config::load：非法 JSON 返回错误");
+    }
+
+    // 17) P3：JSON 现代化（string_view 零拷贝 / 严格文法 / to_chars 往返）
+    {
+        const std::string_view sv = R"({"a": 1})";
+        auto j = mc263::parseJson(sv);
+        check(j && mc263::jnum(*j, "a") == 1, "JSON：string_view 输入直接解析");
+
+        for (const char* bad : {"01", "1.", ".5", "+1", "1e", "tru", "{\"a\": 01}"}) {
+            check(!mc263::parseJson(bad), std::string("JSON：严格文法拒绝 ") + bad);
+        }
+        auto off = mc263::parseJson("{\"a\": 01}");
+        check(!off && off.error().find("(offset ") != std::string::npos,
+              "JSON：严格文法错误的 offset 定位");
+
+        auto intj = mc263::parseJson("2048");
+        const std::string dumpedInt = intj ? mc263::jsonDump(*intj, 0) : "";
+        check(intj && dumpedInt.find("2048") != std::string::npos &&
+                  dumpedInt.find("2048.") == std::string::npos,
+              "JSON：整数 2048 输出不带小数点");
+        for (const char* lit : {"0.1", "1e308", "-0"}) {
+            auto a = mc263::parseJson(lit);
+            check(a.has_value(), std::string("JSON：数字解析 ") + lit);
+            auto b = a ? mc263::parseJson(mc263::jsonDump(*a, 0)) : mc263::Result<JValue>(mc263::fail("x"));
+            check(b && b->number() == a->number(), std::string("JSON：数字往返 ") + lit);
+        }
+
+        mc263::JValue esc = mc263::JValue::stringV(std::string(1, '\x01'));
+        check(mc263::jsonDump(esc, 0).find("\\u0001") != std::string::npos,
+              "JSON：控制字符转义为小写 \\u");
+
+        check(mc263::jstr(*j, "missing", "dflt") == "dflt" && mc263::jbool(*j, "missing", true) &&
+                  mc263::jnum(*j, "missing", 7) == 7 && mc263::jstrings(*j, "missing").empty(),
+              "JSON：便捷取值缺字段走默认值");
+    }
+
+    // 18) P4：ZIP（crc 编译期表 / Archive 禁拷贝 / Writer→Archive 往返与权限位）
+    {
+        static_assert(!std::is_copy_constructible_v<mc263::zip::Archive>,
+                      "Archive 持有 FILE*，必须禁止拷贝");
+        check(mc263::zip::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u,
+              "ZIP：CRC32 已知向量 0xCBF43926");
+
+        const fs::path zpath = root / "zip" / "roundtrip.zip";
+        const std::string payload = "native-bytes-0123456789";
+        {
+            mc263::zip::Writer w;
+            check(w.open(zpath).has_value(), "ZIP：Writer 打开");
+            check(w.addBytes("META-INF/config.json", "{\"a\":1}\n", 0644).has_value(),
+                  "ZIP：写文本条目");
+            check(w.addEntry("natives/libtest.so",
+                             std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
+                                                      payload.size()),
+                             0755, 0,
+                             std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
+                                                      payload.size()))
+                      .has_value(),
+                  "ZIP：写 STORED 二进制条目");
+            check(w.finish().has_value(), "ZIP：Writer 收尾");
+            check(w.entries().size() == 2 && w.bytesWritten() > 0, "ZIP：条目计数与字节数");
+        }
+        {
+            mc263::zip::Archive ar;
+            check(ar.openFile(zpath).has_value(), "ZIP：Archive 打开刚写的包");
+            check(ar.entries().size() == 2, "ZIP：读回两个条目");
+            const mc263::zip::Entry* so = nullptr;
+            for (const auto& e : ar.entries())
+                if (e.name == "natives/libtest.so") so = &e;
+            check(so != nullptr, "ZIP：能找到 .so 条目");
+            if (so) {
+                auto data = ar.read(*so);
+                check(data && std::string(data->begin(), data->end()) == payload,
+                      "ZIP：内容与 CRC 往返一致");
+                check((so->unixMode & 0777) == 0755, "ZIP：权限位往返一致");
+            }
+            const fs::path ex = root / "zip" / "extract";
+            check(ar.extractAll(ex).has_value(), "ZIP：extractAll 成功");
+            struct stat st{};
+            const fs::path soFile = ex / "natives" / "libtest.so";
+            check(fs::is_regular_file(soFile) && ::stat(soFile.c_str(), &st) == 0 &&
+                      (st.st_mode & 0777) == 0755,
+                  "ZIP：解包后权限位为 0755");
+        }
+
+        // 损坏的包必须报错而不是崩溃
+        { std::ofstream o(root / "zip" / "broken.zip"); o << "not a zip at all"; }
+        mc263::zip::Archive bad;
+        check(!bad.openFile(root / "zip" / "broken.zip").has_value(), "ZIP：坏包返回错误");
+    }
+
+    // 19) P5：SHA1（已知向量 / hex 幂等 / 分块等价 / sha1Matches 语义）
+    {
+        static_assert(!std::is_copy_constructible_v<mc263::dl::Sha1>,
+                      "Sha1 是流式状态，必须禁止拷贝");
+        const std::string abc = "abc";
+        const auto* abcp = reinterpret_cast<const std::uint8_t*>(abc.data());
+        mc263::dl::Sha1 s;
+        s.update(std::span<const std::uint8_t>(abcp, abc.size()));
+        const std::string h1 = s.hex();
+        check(h1 == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA1：\"abc\" 已知向量");
+        check(s.hex() == h1, "SHA1：hex() 连调两次结果相同（旧版破坏状态）");
+
+        mc263::dl::Sha1 s2;
+        for (std::size_t i = 0; i < abc.size(); ++i)
+            s2.update(std::span<const std::uint8_t>(abcp + i, 1));
+        check(s2.hex() == h1, "SHA1：逐字节 update 与一次性等价");
+
+        const fs::path shaFile = root / "sha" / "abc.bin";
+        fs::create_directories(shaFile.parent_path(), ec);
+        { std::ofstream o(shaFile, std::ios::binary); o << abc; }
+        auto ofRes = mc263::dl::Sha1::ofFile(shaFile);
+        check(ofRes && *ofRes == h1, "SHA1：ofFile 与内存摘要一致");
+
+        auto okMatch = mc263::dl::sha1Matches(shaFile, h1);
+        check(okMatch && *okMatch, "SHA1：sha1Matches 命中");
+        auto upper = mc263::dl::sha1Matches(shaFile, "A9993E364706816ABA3E25717850C26C9CD0D89D");
+        check(upper && *upper, "SHA1：sha1Matches 大小写不敏感");
+        auto missMatch = mc263::dl::sha1Matches(shaFile, std::string(40, '0'));
+        check(missMatch && !*missMatch, "SHA1：sha1Matches 不匹配返回 false");
+        auto emptyExp = mc263::dl::sha1Matches(shaFile, "");
+        check(emptyExp && *emptyExp, "SHA1：空期望值退化为存在性检查");
+        auto noFile = mc263::dl::sha1Matches(root / "sha" / "nope.bin", "");
+        check(noFile && !*noFile, "SHA1：文件不存在时存在性检查为 false");
+    }
+
+    // 20) P6：Config 字段表（往返 / 键顺序 / 非法值回退 / 缺字段默认）
+    {
+        Config c;
+        c.version = "26.3"; c.username = "Alex"; c.javaPath = "/usr/bin/java";
+        c.mirror = "bmclapi"; c.arch = "aarch64"; c.gameDir = "/tmp/gd";
+        c.autoMemory = false; c.memoryMb = 8192; c.minMemoryMb = 512; c.jobs = 6;
+        c.fabric = true; c.profile = "quilt"; c.language = "zh_cn"; c.appliedLanguage = "zh_cn";
+        c.gameDisplay = "wayland"; c.themeSource = "noctalia";
+        c.extraJvmArgs = {"-Dfoo=1", "-Db=2"};
+        c.components = {"jar", "assets"};
+        VersionOptions vo;
+        vo.extraJvmArgs = {"-Xmx1G"};
+        vo.language = "ja_jp";
+        vo.gameDisplay = "x11";
+        vo.appliedLanguage = "ja_jp";
+        c.versionOptions["26.3+fabric"] = vo;
+
+        const JValue j = c.toJson();
+        const Config back = Config::fromJson(j);
+        check(back.username == "Alex" && back.javaPath == "/usr/bin/java" &&
+                  back.mirror == "bmclapi" && back.arch == "aarch64" &&
+                  back.gameDir == "/tmp/gd" && !back.autoMemory && back.memoryMb == 8192 &&
+                  back.minMemoryMb == 512 && back.jobs == 6 && back.fabric &&
+                  back.profile == "quilt" && back.language == "zh_cn" &&
+                  back.appliedLanguage == "zh_cn" && back.gameDisplay == "wayland" &&
+                  back.themeSource == "noctalia" && back.extraJvmArgs.size() == 2 &&
+                  back.components.size() == 2,
+              "Config：字段表全字段往返一致");
+        const auto itv = back.versionOptions.find("26.3+fabric");
+        check(itv != back.versionOptions.end() && itv->second.language == "ja_jp" &&
+                  itv->second.gameDisplay == "x11" && itv->second.extraJvmArgs.size() == 1,
+              "Config：versionOptions 往返一致");
+
+        // 键顺序必须是旧顺序（写回后 diff 稳定、旧版本也能读）
+        const std::string dumped = mc263::jsonDump(j, 0);
+        const char* keys[] = {"version", "username", "javaPath", "mirror", "arch", "gameDir",
+                              "autoMemory", "memoryMb", "minMemoryMb", "jobs", "fabric", "profile",
+                              "language", "appliedLanguage", "gameDisplay", "themeSource",
+                              "extraJvmArgs", "components", "versionOptions"};
+        std::size_t pos = 0;
+        bool ordered = true;
+        for (const char* k : keys) {
+            const std::size_t at = dumped.find(std::string("\"") + k + "\"");
+            if (at == std::string::npos || at < pos) { ordered = false; break; }
+            pos = at;
+        }
+        check(ordered, "Config：JSON 键顺序与旧版一致");
+
+        auto bad = mc263::parseJson(
+            R"({"themeSource":"neon","gameDisplay":"drm","memoryMb":64,"jobs":3})");
+        const Config fixed = Config::fromJson(*bad);
+        check(fixed.themeSource == "auto" && fixed.gameDisplay == "auto" && fixed.memoryMb == 256,
+              "Config：非法枚举回退 auto、内存钳到 256");
+        check(fixed.version == "26.3" && fixed.mirror == "official" && fixed.jobs == 3,
+              "Config：缺字段走默认值");
+
+        auto extra = mc263::parseJson(R"({"username":"S","unknownKey":{"a":1},"memoryMb":"oops"})");
+        const Config keep = Config::fromJson(*extra);
+        check(keep.username == "S" && keep.memoryMb == 4096,
+              "Config：未知键忽略、类型不符不覆盖");
     }
 
     std::cout << "core: " << passed << " 项通过\n";

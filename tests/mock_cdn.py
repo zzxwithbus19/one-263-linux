@@ -95,6 +95,11 @@ def build_world():
         }]}
     }
 
+    # macOS 平台用 Mojang 的真实键名（mac-os / mac-os-arm64），内容跟 linux 共用同一份 mock；
+    # 少了这两个键，核心在 mac 上找不到运行时清单，runtime 阶段会被整个跳过
+    for _k in ("mac-os", "mac-os-arm64"):
+        runtime_all[_k] = runtime_all["linux"]
+
     routes = {
         "/mc/game/version_manifest_v2.json": json.dumps(manifest).encode(),
         "/v1/packages/mock/26.3.json": version_bytes,

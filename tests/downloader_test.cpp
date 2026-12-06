@@ -57,11 +57,12 @@ std::vector<std::string> splitComps(const std::string& s) {
     return out;
 }
 
-bool parseArgs(int argc, char** argv, Args& a, std::string& err) {
+// 解析命令行；失败时把中文说明写进 msg（供 main 打印到 stderr）
+bool parseArgs(int argc, char** argv, Args& a, std::string& msg) {
     for (int i = 1; i < argc; ++i) {
         const std::string k = argv[i];
         auto need = [&](const char* name) -> const char* {
-            if (i + 1 >= argc) { err = std::string("缺少参数值: ") + name; return nullptr; }
+            if (i + 1 >= argc) { msg = std::string("缺少参数值: ") + name; return nullptr; }
             return argv[++i];
         };
         if (k == "--mc-dir") {
@@ -105,11 +106,11 @@ bool parseArgs(int argc, char** argv, Args& a, std::string& err) {
         } else if (k == "--snapshots") {
             a.snapshots = true;
         } else {
-            err = "未知参数: " + k;
+            msg = "未知参数: " + k;
             return false;
         }
     }
-    if (a.mcDir.empty()) { err = "必须指定 --mc-dir"; return false; }
+    if (a.mcDir.empty()) { msg = "必须指定 --mc-dir"; return false; }
     return true;
 }
 
@@ -117,16 +118,16 @@ bool parseArgs(int argc, char** argv, Args& a, std::string& err) {
 
 int main(int argc, char** argv) {
     Args a;
-    std::string err;
-    if (!parseArgs(argc, argv, a, err)) {
-        std::cerr << err << "\n";
+    std::string argErr;
+    if (!parseArgs(argc, argv, a, argErr)) {
+        std::cerr << argErr << "\n";
         return 2;
     }
 
     const fs::path root = a.mcDir.parent_path().empty() ? fs::path(".") : a.mcDir.parent_path();
     mc263::core::Layout l = mc263::core::Layout::at(root, a.mcDir.string());
-    if (!l.ensure(err)) {
-        std::cerr << "创建目录失败: " << err << "\n";
+    if (auto r = l.ensure(); !r) {
+        std::cerr << "创建目录失败: " << r.error() << "\n";
         return 2;
     }
     mc263::core::Config c;
@@ -138,20 +139,21 @@ int main(int argc, char** argv) {
 
     const fs::path cache = l.configDir / "cache";
     if (a.latest) {
-        const std::string id = mc263::core::latestSnapshot(a.mirror, cache, err);
-        if (!err.empty()) {
-            std::cerr << err << "\n";
+        auto id = mc263::core::latestSnapshot(a.mirror, cache);
+        if (!id) {
+            std::cerr << id.error() << "\n";
             return 2;
         }
-        std::cout << "{\"version\":\"" << escape(id) << "\"}\n";
+        std::cout << "{\"version\":\"" << escape(*id) << "\"}\n";
         return 0;
     }
     if (a.list) {
-        auto vers = mc263::core::onlineVersions(a.mirror, cache, a.snapshots, 0, err);
-        if (!err.empty()) {
-            std::cerr << err << "\n";
+        auto versRes = mc263::core::onlineVersions(a.mirror, cache, a.snapshots, 0);
+        if (!versRes) {
+            std::cerr << versRes.error() << "\n";
             return 2;
         }
+        const auto& vers = *versRes;
         std::cout << "{\"versions\":[";
         for (size_t i = 0; i < vers.size(); ++i) {
             if (i) std::cout << ",";
@@ -161,12 +163,15 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    auto cancel = std::make_shared<std::atomic_bool>(false);
+    // 取消令牌：std::stop_source。计时器用局部 jthread 持有，作用域结束 join，
+    // 正好等取消计时器跑完；比 detach + shared_ptr<atomic_bool> 少一层共享状态。
+    std::stop_source cancelSrc;
+    std::jthread canceller;
     if (a.cancelAfterMs > 0) {
-        std::thread([cancel, ms = a.cancelAfterMs] {
+        canceller = std::jthread([&cancelSrc, ms = a.cancelAfterMs](std::stop_token) {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-            cancel->store(true);
-        }).detach();
+            cancelSrc.request_stop();
+        });
     }
 
     mc263::core::DownloadOptions opt;
@@ -179,8 +184,8 @@ int main(int argc, char** argv) {
                   << escape(p.note) << "\"}\n";
         std::cout.flush();
     };
-    const auto result = mc263::core::downloadAll(
-        l, c, progress, opt, [cancel] { return cancel->load(); });
+    const auto result =
+        mc263::core::downloadAll(l, c, progress, opt, cancelSrc.get_token());
 
     if (result.cancelled) {
         std::cout << "{\"stage\":\"cancelled\"}\n";

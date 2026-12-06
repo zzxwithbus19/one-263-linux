@@ -60,7 +60,7 @@ sudo pacman -S --needed qt6-base qt6-wayland  //for example
 
 ```
 mc26-one/
-├── Makefile                    all / check / rpm / arch / deb / info / clean
+├── Makefile                    all(=ui) / ui / ui-run / check / rpm / arch / deb / info / clean
 ├── README.md
 ├── install.sh                  一键安装（pacman / deb / rpm / ELF 自动选择 + 摘要校验）
 ├── include/
@@ -72,7 +72,15 @@ mc26-one/
 │   ├── safe_path.hpp           路径守卫（黑名单 + 沙箱根 + 符号链接逃逸防护）
 │   └── fs_util.hpp             目录 / 文件 / 环境变量小工具
 ├── src/
-│   └── mc263_qt.cpp            Qt6 主窗口（6 页，进程内 C++ 下载器）
+│   └── mc263_core.cpp          C++26 核心后端（JSON 行协议，供 ui/ 调用）
+├── ui/                         C# + Avalonia 12 界面（纯代码，无 XAML）
+│   ├── MainWindow.cs           顶栏 7 页 + 内容区 + 底栏
+│   ├── App.cs                  深色主题 / Fluent 资源覆盖 / 控件尺寸
+│   ├── Palette.cs              强调色探测（色板 → 系统强调色 → 默认蓝）
+│   ├── Branding.cs             品牌位（Linux 发行版图标 / macOS fastfetch 苹果标）
+│   ├── Host.cs                 平台差异：字体链、open / xdg-open、sw_vers
+│   ├── Core.cs                 mc263-core 子进程 + JSON 行协议客户端
+│   └── *Page.cs                启动 / 下载 / 资源下载 / 版本管理 / 游戏目录 / 资源 / 支持
 ├── packaging/
 │   ├── PKGBUILD                Arch 包模板（主线，源码构建）
 │   ├── build-arch.sh           源码包 → PKGBUILD → makepkg → 校验 → 冒烟
@@ -94,17 +102,30 @@ mc26-one/
 
 ---
 
-## C# 界面草图（fedora / Mac-os）
+## C# 界面（`ui/`，fedora / Mac-os）
 
-`tools/csgui/` 用 C# + Avalonia 画主窗口草图，能开窗口也能离屏导出 PNG；产品本体仍是 C++ 那份。
+`ui/` 是完整的 C# + Avalonia 12 界面（纯代码搭界面，没有 XAML）：7 个页面（启动 / 下载 / 资源下载 /
+版本管理 / 游戏目录 / 资源 / 支持）+ 深色主题 + 强调色自动识别（色板 → 系统强调色 → 默认蓝）。
+
+界面只管显示和交互；下载 / 校验 / 启动参数 / Modrinth 交给 C++ 核心 `build/mc263-core`，
+两者走 JSON 行协议。
 
 ```zsh
-cd tools/csgui
-dotnet run                     # 打开窗口
-dotnet run -- --export 1.png   # 离屏渲染成 PNG
+make ui                        # dotnet build → ui/bin/Debug/net11.0/mc263.dll
+make ui-run                    # 跑界面（build/mc263-core 存在就自动接上）
+cd ui && dotnet run -- --export 1.png   # 离屏渲染主窗口成 PNG（make smoke 用）
 ```
 
-macOS 上装 .NET 10 SDK 即可跑（`brew install --cask dotnet-sdk`）。
+**只编界面不需要 C++ 编译器**：`dotnet build` 全是托管代码，装 .NET 11 SDK 就够
+（macOS：`brew install --cask dotnet-sdk`）。核心另算，要 GCC 16。
+
+平台差异收在 `ui/Host.cs`：字体链（SF Mono / PingFang ↔ Noto / DejaVu）、
+打开目录链接（`open` ↔ `xdg-open`）。
+
+macOS 的品牌位直接用 fastfetch 那张苹果标 —— `--logo-type builtin` 的 17 行 ASCII 原文，
+按像素高度缩放（`ui/Branding.cs` 的 `MacArt`）；名字 / 版本走 `sw_vers`，强调色走
+`AppleHighlightColor` / `AppleAccentColor`。Linux 那边仍是发行版包里的 PNG 图标 +
+os-release / kdeglobals / gsettings。
 
 ---
 

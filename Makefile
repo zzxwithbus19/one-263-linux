@@ -1,20 +1,25 @@
-# mc26-one -- Qt6 原生 Minecraft 启动器（C++23 + Qt6 Widgets）
-# 目标平台: Fedora 43+ / openSUSE Tumbleweed（默认 Clang >= 19；可 CXX=g++ 回退 GCC >= 15）
-#   make           编译 build/mc263-qt
+# mc26-one -- Minecraft 启动器（C# + Avalonia 界面 + C++26 核心）
+# 界面：ui/（dotnet build，纯托管代码，不需要 C++ 编译器）
+# 核心：src/mc263_core.cpp + include/（要 GCC 16 / C++26；macOS 是 make core CXX=g++-16）
+# 目标平台: Debian 14+ / Fedora 44|45 / Arch；macOS 走 Mac-os 分支
+#   make           编界面（默认目标）
+#   make ui        同 make
+#   make ui-run    跑界面（build/mc263-core 存在就自动接上）
 #   make check     核心单测 + C++ 下载器自测（全部离线）
+#   make info      显示编译器 / .NET 状态
 #   make rpm       调 packaging/build-rpm.sh 打 rpm
 #   make arch      调 packaging/build-arch.sh 打 pacman 包（PKGBUILD，不走 AUR）
 #   make deb       调 packaging/build-deb.sh 打 .deb（Ubuntu 26.04+ / Debian 13+）
-#   make info      显示编译器 / Qt6 状态
 
 #   make compile-db 重新生成 compile_commands.json（换发行版/机器后跑一次）
 
 # 默认 clang++（Make 内置 CXX=g++ 属于 default，覆盖它；环境/命令行仍可覆盖）
+# 编核心要 GCC 16：macOS 上 Homebrew 装出来是 g++-16，make core CXX=g++-16
 CXX      ?= clang++
 ifeq ($(origin CXX),default)
 CXX      := clang++
 endif
-STD      := -std=c++23
+STD      := -std=c++26
 OPT      ?= -O2
 WARN     := -Wall -Wextra -Wpedantic
 # Qt 6 头文件里有 C++26 的 `= delete("reason")`，Clang 会当成扩展警告刷屏
@@ -24,77 +29,62 @@ endif
 INCLUDES := -Iinclude
 COMMON   := $(STD) $(OPT) $(WARN) $(INCLUDES)
 
-# 体积优先：应用默认 -Oz，测试仍用 -O2；GCC 下自动退回 -Os
-APP_OPT      ?= $(if $(findstring clang,$(CXX)),-Oz,-Os)
-APP_SECTIONS := -ffunction-sections -fdata-sections
-APP_COMMON   := $(STD) $(APP_OPT) $(WARN) $(INCLUDES) $(APP_SECTIONS)
-
-# clang + lld 时启用 LTO / ICF；没有 lld 就退回普通链接，避免新增强制依赖
-LLD := $(shell command -v ld.lld 2>/dev/null)
-ifeq ($(findstring clang,$(CXX)),clang)
-  ifneq ($(LLD),)
-    APP_LDFLAGS := -flto -fuse-ld=lld -Wl,--icf=all
-  else
-    APP_LDFLAGS :=
-  endif
-else
-  APP_LDFLAGS := -flto
-endif
-APP_LDFLAGS += -Wl,--gc-sections -Wl,--as-needed -s
-
 BUILD     := build
 DIST      := dist
-QT_APP        := $(BUILD)/mc263-qt
+CORE_APP      := $(BUILD)/mc263-core
 CORE_TEST     := $(BUILD)/core-test
 DOWNLOAD_TEST := $(BUILD)/downloader-test
 HEADERS       := $(wildcard include/*.hpp)
 
-# Qt6 参数优先走 pkg-config；没有 pkg-config 时退回 Qt 自带的 qtpaths6 / qmake6
-# （Debian 的 qt6-base-dev 依赖 qmake6/qtpaths6，却不依赖 pkg-config，
-#   只查 pkg-config 会把“Qt 装好了”误报成“未找到 Qt6 开发包”）
-PKG_CONFIG ?= pkg-config
-ifeq ($(shell command -v $(PKG_CONFIG) 2>/dev/null),)
-  QT6_HDR    := $(shell qtpaths6 --query QT_INSTALL_HEADERS 2>/dev/null)
-  QT6_LIBDIR := $(shell qtpaths6 --query QT_INSTALL_LIBS 2>/dev/null)
-  ifeq ($(QT6_HDR),)
-    QT6_HDR    := $(shell qmake6 -query QT_INSTALL_HEADERS 2>/dev/null)
-    QT6_LIBDIR := $(shell qmake6 -query QT_INSTALL_LIBS 2>/dev/null)
-  endif
-  ifneq ($(QT6_HDR),)
-    QT6_CFLAGS := -I$(QT6_HDR)/QtWidgets -I$(QT6_HDR)/QtGui -I$(QT6_HDR)/QtCore \
-                  -I$(QT6_HDR) -DQT_WIDGETS_LIB -DQT_GUI_LIB -DQT_CORE_LIB
-    QT6_LIBS   := -L$(QT6_LIBDIR) -lQt6Widgets -lQt6Gui -lQt6Core
-  endif
+# 核心：单文件 + header-only 的 launcher_core / download / modrinth，下载走系统 curl CLI
+CORE_OPT    ?= -Os
+CORE_COMMON := $(STD) $(CORE_OPT) $(WARN) $(INCLUDES) -DMC263_WITH_ZLIB
+# 链接参数分平台：--gc-sections / --as-needed / -s 是 ELF 那套，macOS 的 ld64 不认
+ifeq ($(shell uname -s),Darwin)
+  CORE_LDFLAGS := -Wl,-dead_strip
 else
-  QT6_CFLAGS := $(shell $(PKG_CONFIG) --cflags Qt6Widgets 2>/dev/null)
-  QT6_LIBS   := $(shell $(PKG_CONFIG) --libs Qt6Widgets 2>/dev/null)
+  CORE_LDFLAGS := -Wl,--gc-sections -Wl,--as-needed -s
 endif
 
-ifeq ($(QT6_LIBS),)
-$(warning 未找到 Qt6 开发包；Fedora: sudo dnf install qt6-qtbase-devel / openSUSE: sudo zypper install qt6-qtbase-devel / Debian: sudo apt install qt6-base-dev)
-endif
+# C# 界面（ui/，Avalonia 12）：纯托管代码，只靠 .NET 11 SDK，不需要 C++ 编译器
+DOTNET    ?= dotnet
+UI_DIR    := ui
+UI_TFM    := net11.0
+UI_CFG    ?= Debug
+UI_APP    := $(UI_DIR)/bin/$(UI_CFG)/$(UI_TFM)/mc263.dll
+UI_SRC    := $(wildcard $(UI_DIR)/*.cs) $(UI_DIR)/mc263.csproj
 
-.PHONY: all check qt rpm arch deb compile-db info clean help
+.PHONY: all core check ui ui-run rpm arch deb compile-db info clean help
 
-all: $(QT_APP)
+all: $(UI_APP)
 
-# Qt6 启动器：无 Q_OBJECT / 无需 moc，单个 ELF
-$(QT_APP): src/mc263_qt.cpp $(HEADERS)
+# 核心后端 → build/mc263-core（界面通过 JSON 行协议调它）
+$(CORE_APP): src/mc263_core.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CXX) $(APP_COMMON) $(APP_LDFLAGS) -rdynamic -pthread -fPIC $(QT6_CFLAGS) $< -o $@ $(QT6_LIBS)
+	$(CXX) $(CORE_COMMON) $(CORE_LDFLAGS) -pthread $< -o $@ -lz
+	@printf '已构建 %s\n' '$(CORE_APP)'
 
-# 核心逻辑离线单测（不依赖 Qt）
+core: $(CORE_APP)
+
+# 核心逻辑离线单测（不依赖界面）
 $(CORE_TEST): tests/core_test.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(COMMON) -pthread $< -o $@
 
-# 下载核心测试 CLI（离线 mock CDN；不依赖 Qt）
+# 下载核心测试 CLI（离线 mock CDN；不依赖界面）
 $(DOWNLOAD_TEST): tests/downloader_test.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(COMMON) -pthread $< -o $@
 
-qt: all
-	@printf '已构建 %s；直接运行，或 QT_QPA_PLATFORM=offscreen %s 做冒烟测试\n' '$(QT_APP)' '$(QT_APP)'
+# C# 界面：dotnet build；不碰 C++（核心还没编时界面照样能起来，只是读不到状态）
+$(UI_APP): $(UI_SRC)
+	$(DOTNET) build $(UI_DIR)/mc263.csproj -c $(UI_CFG) --nologo -v q
+
+ui: $(UI_APP)
+
+# 跑界面：核心存在就用 build/mc263-core，不存在把提示留给界面自己显示
+ui-run: $(UI_APP)
+	MC263_CORE=$(CURDIR)/$(BUILD)/mc263-core $(DOTNET) $(UI_APP)
 
 check: $(CORE_TEST) $(DOWNLOAD_TEST)
 	$(CORE_TEST)
@@ -115,22 +105,24 @@ compile-db:
 info:
 	@$(CXX) --version | head -1
 	@printf '标准      : %s\n' '$(STD)'
-	@printf '应用优化  : %s\n' '$(APP_OPT)'
-	@printf '链接参数  : %s\n' '$(APP_LDFLAGS)'
-	@printf 'Qt6       : %s\n' '$(if $(QT6_LIBS),可用,缺 qt6-qtbase-devel)'
-	@printf 'qt app    : %s\n' '$(QT_APP)'
+	@printf '.NET SDK  : %s\n' '$(shell $(DOTNET) --version 2>/dev/null || echo 缺 .NET 11 SDK)'
+	@printf '界面      : %s\n' '$(UI_APP)'
+	@printf '核心      : %s\n' '$(CORE_APP)'
 	@printf '沙箱根    : %s (MC263_SANDBOX_ROOT 可覆盖)\n' '$(abspath .)'
 
 clean:
-	rm -rf $(BUILD) $(DIST)
+	rm -rf $(BUILD) $(DIST) $(UI_DIR)/bin $(UI_DIR)/obj
 
 help:
-	@printf '目标: all / check / rpm / arch / deb / compile-db / info / clean\n'
-	@printf '  make              编译 Qt6 启动器 build/mc263-qt（默认 clang++）\n'
+	@printf '目标: all / core / ui / ui-run / check / rpm / arch / deb / compile-db / info / clean\n'
+	@printf '  make              = make ui（dotnet build 界面）\n'
+	@printf '  make core         编核心 build/mc263-core（需要 GCC 16：CXX=g++-16）\n'
+	@printf '  make ui           dotnet build 出界面 ui/bin/$(UI_CFG)/$(UI_TFM)/mc263.dll\n'
+	@printf '  make ui-run       跑界面（MC263_CORE 指向 build/mc263-core）\n'
 	@printf '  make check        核心单测 + C++ 下载器（mock CDN）自测\n'
 	@printf '  make rpm          调 packaging/build-rpm.sh 打 rpm\n'
 	@printf '  make arch [ARCH_ARGS=--nodeps]  打 pacman 包（源码构建，不走 AUR）\n'
 	@printf '  make deb          打 .deb（Ubuntu 26.04+ / Debian 13+）\n'
 	@printf '  make compile-db   重新生成 compile_commands.json（VSCode/clangd 用）\n'
-	@printf '  make clean        删除 build/ 与 dist/\n'
-	@printf '变量: CXX=clang++|g++ 换编译器；APP_OPT=-Oz 调体积；MC263_SANDBOX_ROOT=<dir> 改沙箱根\n'
+	@printf '  make clean        删除 build/ dist/ 与 ui/bin ui/obj\n'
+	@printf '变量: CXX=clang++|g++ 换编译器；DOTNET=… 指定 dotnet；MC263_SANDBOX_ROOT=<dir> 改沙箱根\n'
