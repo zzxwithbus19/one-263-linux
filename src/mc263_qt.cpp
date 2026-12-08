@@ -2944,6 +2944,7 @@ private:
         themeCombo_->addItem("自动（找到 Noctalia 色板就用）", "auto");
         themeCombo_->addItem("跟随系统调色板", "system");
         themeCombo_->addItem("Noctalia / Material You", "noctalia");
+        themeCombo_->addItem("GNOME（系统强调色）", "gnome");
         aform->addRow("配色来源", themeCombo_);
         themeHint_ = new QLabel(w);
         themeHint_->setWordWrap(true);
@@ -3318,12 +3319,41 @@ private:
     // ---- 配色来源：系统调色板 / Noctalia（Material You）色板 ----
     // niri 下没有系统级的强调色概念，Noctalia 会把壁纸算出来的 M3 色板渲染成
     // 一份扁平 TOML（本机 ~/.cache/nyxuri/palette.toml），启动器直接读它。
+    static QString gsettingsValue(const QString& key) {
+        QProcess p;
+        p.start("gsettings", {"get", "org.gnome.desktop.interface", key});
+        if (!p.waitForFinished(400)) {
+            p.kill();
+            p.waitForFinished(100);
+            return {};
+        }
+        return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    }
+
+    static std::string unquoteGvariant(const QString& v) {
+        QString t = v;
+        if (t.size() >= 2 && t.startsWith('\'') && t.endsWith('\'')) t = t.mid(1, t.size() - 2);
+        return t.toStdString();
+    }
+
     void applyPalette() {
         if (!qApp) return;
-        m3_ = core::findM3Palette();
         const std::string src = cfg_.themeSource;
-        const bool useNoctalia =
-            m3_.valid() && (src == "noctalia" || (src == "auto" && !m3_.path.empty()));
+        // GNOME：读「强调色 + 明暗」，拼一份 Adwaita 风格的 M3 色板
+        const bool gnomeMode = src == "gnome" || (src == "auto" && core::isGnomeSession());
+        bool useNoctalia = false;
+        if (gnomeMode) {
+            const std::string accent = unquoteGvariant(gsettingsValue("accent-color"));
+            const std::string scheme = unquoteGvariant(gsettingsValue("color-scheme"));
+            m3_ = core::makeGnomePalette(accent.empty() ? "blue" : accent,
+                                         scheme.find("dark") != std::string::npos);
+            useNoctalia = m3_.valid();
+            if (gnomePoll_) gnomePoll_->start(30000);   // 系统里换强调色/明暗时跟上
+        } else {
+            if (gnomePoll_) gnomePoll_->stop();
+            m3_ = core::findM3Palette();
+            useNoctalia = m3_.valid() && (src == "noctalia" || (src == "auto" && !m3_.path.empty()));
+        }
         if (useNoctalia)
             qApp->setPalette(paletteFromM3(m3_));
         else
@@ -3352,19 +3382,33 @@ private:
     void updateThemeHint() {
         if (!themeHint_) return;
         QString txt;
-        if (m3_.valid())
+        if (m3_.valid() && m3_.path.rfind("gnome:", 0) == 0) {
+            txt = QStringLiteral("GNOME：强调色 %1（%2）")
+                      .arg(QString::fromStdString(m3_.get("primary")),
+                           m3_.dark() ? QStringLiteral("深色") : QStringLiteral("浅色"));
+        } else if (m3_.valid()) {
             txt = QStringLiteral("读的是 %1(%2)")
                       .arg(QString::fromStdString(m3_.path),
                            m3_.dark() ? QStringLiteral("深色") : QStringLiteral("浅色"));
-        else
+        } else {
             txt = QStringLiteral("没找到 Noctalia 色板(会依次找 %1)")
                       .arg(QString::fromStdString(core::paletteCandidates().front()));
-        if (core::isNiriSession()) txt += QStringLiteral(" · niri 会话");
+        }
+        if (core::isGnomeSession()) txt += QStringLiteral(" · GNOME 会话");
+        else if (core::isNiriSession()) txt += QStringLiteral(" · niri 会话");
         themeHint_->setText(txt);
     }
 
     // 壁纸一换 Noctalia 会重渲染色板：盯着文件，变了就重新上色（不用重启）
     void setupPaletteWatch() {
+        if (!gnomePoll_) {
+            gnomePoll_ = new QTimer(this);
+            gnomePoll_->setInterval(30000);
+            connect(gnomePoll_, &QTimer::timeout, this, [this] {
+                applyPalette();
+                applyStyleSheet();
+            });
+        }
         if (!paletteWatch_) {
             paletteWatch_ = new QFileSystemWatcher(this);
             connect(paletteWatch_, &QFileSystemWatcher::fileChanged, this, [this](const QString&) {
@@ -4024,6 +4068,7 @@ private:
     QLineEdit* extraArgsEdit_ = nullptr;
     QComboBox* langCombo_ = nullptr;
     QComboBox* themeCombo_ = nullptr;
+    QTimer* gnomePoll_ = nullptr;
     QComboBox* gameDisplay_ = nullptr;
     std::string versionSettingsId_;
     bool loadingVersionSettings_ = false;

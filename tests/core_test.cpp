@@ -830,6 +830,24 @@ broken = "not-a-color"
               "Config：未知键忽略、类型不符不覆盖");
     }
 
+    // 17) GNOME 强调色 → M3 色板
+    {
+        check(gnomeAccentHex("teal") == "#2190a4", "GNOME：强调色 teal 映射正确");
+        check(gnomeAccentHex("不存在的颜色") == "#3584e4", "GNOME：未知强调色退回 blue");
+        M3Palette d = makeGnomePalette("purple", true);
+        check(d.valid() && d.dark(), "GNOME：深色色板有效且判为深色");
+        check(d.get("primary") == "#9141ac", "GNOME：深色色板 primary 是强调色");
+        M3Palette l = makeGnomePalette("green", false);
+        check(l.valid() && !l.dark(), "GNOME：浅色色板有效且判为浅色");
+        check(l.get("background") == "#fafafa", "GNOME：浅色背景 #fafafa");
+
+        setenv("XDG_CURRENT_DESKTOP", "GNOME", 1);
+        check(isGnomeSession(), "GNOME：会话检测（XDG_CURRENT_DESKTOP=GNOME）");
+        setenv("XDG_CURRENT_DESKTOP", "niri", 1);
+        check(!isGnomeSession(), "GNOME：niri 会话不算 GNOME");
+        unsetenv("XDG_CURRENT_DESKTOP");
+    }
+
     std::cout << "core: " << passed << " 项通过\n";
     return 0;
 }

@@ -1998,6 +1998,52 @@ inline M3Palette findM3Palette() {
 }
 
 // niri 会话：NIRI_SOCKET 最可靠；没有时再从 XDG_CURRENT_DESKTOP / XDG_SESSION_DESKTOP 认
+// ------------------------------------------------------ GNOME 强调色 ----
+// GNOME 45+ 的「强调色」只有 9 个名字，映射成 Adwaita 的官方取色；
+// 背景/正文按 color-scheme（prefer-dark / default）走 Adwaita 的明暗两套。
+inline std::string gnomeAccentHex(const std::string& name) {
+    static const std::map<std::string, std::string> kAccents = {
+        {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"},
+        {"yellow", "#c88800"}, {"orange", "#ed5b00"}, {"red", "#e62d42"},
+        {"pink", "#d56199"}, {"purple", "#9141ac"}, {"slate", "#6f8396"},
+    };
+    auto it = kAccents.find(name);
+    return it != kAccents.end() ? it->second : kAccents.at("blue");
+}
+
+inline bool isGnomeSession() {
+    const char* d = std::getenv("XDG_CURRENT_DESKTOP");
+    if (!d) d = std::getenv("XDG_SESSION_DESKTOP");
+    if (!d) return false;
+    std::string v(d);
+    for (auto& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return v.find("gnome") != std::string::npos;
+}
+
+// 拼一份够用的 M3 风格色板（键名与 Noctalia 的 palette.toml 对齐）
+inline M3Palette makeGnomePalette(const std::string& accentName, bool dark) {
+    M3Palette p;
+    p.ok = true;
+    p.path = "gnome:" + accentName + (dark ? ":dark" : ":light");
+    const std::string accent = gnomeAccentHex(accentName);
+    if (dark) {
+        p.colors["background"] = "#242424";
+        p.colors["surface"] = "#303030";
+        p.colors["surface_variant"] = "#3a3a3a";
+        p.colors["on_surface"] = "#ffffff";
+        p.colors["outline"] = "#5e5e5e";
+    } else {
+        p.colors["background"] = "#fafafa";
+        p.colors["surface"] = "#ffffff";
+        p.colors["surface_variant"] = "#f0f0f0";
+        p.colors["on_surface"] = "#2e3436";
+        p.colors["outline"] = "#c0c0c0";
+    }
+    p.colors["primary"] = accent;
+    p.colors["accent"] = accent;
+    return p;
+}
+
 inline bool isNiriSession() {
     if (!fsx::env("NIRI_SOCKET").empty()) return true;
     std::string d = fsx::env("XDG_CURRENT_DESKTOP") + " " + fsx::env("XDG_SESSION_DESKTOP");
