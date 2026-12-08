@@ -852,18 +852,14 @@ private:
         cv->addWidget(gateDetail_);
 
         auto* row = new QHBoxLayout();
-        gateDownloadBtn_ = new QPushButton("下载 Java 运行时", card);
-        gateDownloadBtn_->setObjectName("primary");
-        gateDownloadBtn_->setDefault(true);
-        auto* rescan = new QPushButton("重新检测", card);
         gateSysBtn_ = new QPushButton("系统装 JDK 25", card);
-        gateSysBtn_->setToolTip("按发行版给出 pacman / apt / dnf / zypper 的安装命令（先刷新索引）");
-        auto* manual = new QPushButton("手动指定 java…", card);
+        gateSysBtn_->setObjectName("primary");
+        gateSysBtn_->setDefault(true);
+        gateSysBtn_->setToolTip("按发行版给出 pacman / apt / dnf / zypper 的安装命令");
+        auto* rescan = new QPushButton("重新检测", card);
         auto* quit = new QPushButton("退出", card);
-        row->addWidget(gateDownloadBtn_);
         row->addWidget(gateSysBtn_);
         row->addWidget(rescan);
-        row->addWidget(manual);
         row->addStretch(1);
         row->addWidget(quit);
         cv->addLayout(row);
@@ -871,18 +867,9 @@ private:
         outer->addWidget(card, 0, Qt::AlignHCenter);
         outer->addStretch(1);
 
-        connect(gateDownloadBtn_, &QPushButton::clicked, this, &LauncherWindow::goDownloadJava);
         connect(gateSysBtn_, &QPushButton::clicked, this, &LauncherWindow::showJdkInstallHelp);
         connect(rescan, &QPushButton::clicked, this, [this] {
             gateStatus_->setText("正在重新检测…");
-            refreshJava();
-        });
-        connect(manual, &QPushButton::clicked, this, [this] {
-            QString p = QFileDialog::getOpenFileName(this, "选择 java 可执行文件", "/usr/bin");
-            if (p.isEmpty()) return;
-            cfg_.javaPath = p.toStdString();
-            (void)cfg_.save(layout_.configFile);
-            gateStatus_->setText("正在检测 " + p + " …");
             refreshJava();
         });
         connect(quit, &QPushButton::clicked, this, &QWidget::close);
@@ -907,29 +894,19 @@ private:
         }
         if (javaOldMajor_ > 0) {
             gateTitle_->setText(QString("需要 Java %1 及以上（当前 Java %2）").arg(need).arg(javaOldMajor_));
-            if (javaOldMajor_ <= 11) {
-                gateStatus_->setText(
-                    QString("当前 <b>Java %1</b>（%2）已不再被 Minecraft %3 所支持。")
-                        .arg(javaOldMajor_)
-                        .arg(QString::fromStdString(javaOldVersion_), ver));
-            } else {
-                gateStatus_->setText(
-                    QString("当前 <b>Java %1</b>（%2）低于 Minecraft %3 要求的 Java %4。")
-                        .arg(javaOldMajor_)
-                        .arg(QString::fromStdString(javaOldVersion_), ver, need));
-            }
-            gateDetail_->setText(QString("Minecraft %1 需要 Java %2 及以上（26.x 要 25、1.20+ 要 21、1.17+ 要 17）。"
-                                         "可以下载 Mojang 官方 Java 25 运行时（约 200 MB），"
-                                         "也可以手动指定本机更高版本的 java。")
-                                     .arg(ver, need));
+            gateStatus_->setText(
+                QString("当前 <b>Java %1</b>（%2）%3 Minecraft %4 要求的 Java %5。")
+                    .arg(javaOldMajor_)
+                    .arg(QString::fromStdString(javaOldVersion_), ver,
+                         javaOldMajor_ <= 11 ? QStringLiteral("已不再被") : QStringLiteral("低于"), need));
         } else {
             gateTitle_->setText("没有检测到可用的 Java");
             gateStatus_->setText(QString("Minecraft %1 需要 <b>Java %2 及以上</b>，当前系统里没有可用的 java。")
                                      .arg(ver, need));
-            gateDetail_->setText("两种办法：点「系统装 JDK 25」按发行版用包管理器装（推荐，全局可用）；"
-                                 "或者点「下载 Java 运行时」去下载页勾「Java 运行时」，"
-                                 "下载游戏时一并获取 Mojang 的 Java 25（只给这个游戏目录用）。");
         }
+        gateDetail_->setText(
+            QString("点「系统装 JDK 25」按发行版用包管理器安装（pacman / apt / dnf / zypper），"
+                    "装完点「重新检测」；也可以在「下载游戏」页勾「Java 运行时」拿 Mojang 的 Java 25。"));
         applyJavaAvailabilityToDownload();
         rootStack_->setCurrentWidget(gatePage_);
     }
@@ -957,68 +934,43 @@ private:
         const std::string pkg = core::jdk25Package(pm);
 
         QDialog dlg(this);
-        dlg.setWindowTitle("用系统包安装 JDK 25（LTS）");
+        dlg.setWindowTitle("用系统包安装 JDK 25");
         dlg.setMinimumWidth(640);
         auto* v = new QVBoxLayout(&dlg);
         v->setContentsMargins(22, 20, 22, 18);
         v->setSpacing(12);
 
         auto* head = new QLabel(
-            QString("检测到包管理器：<b>%1</b>").arg(QString::fromStdString(core::pkgManagerName(pm))), &dlg);
+            QString("检测到包管理器：<b>%1</b>（包：%2）")
+                .arg(QString::fromStdString(core::pkgManagerName(pm)),
+                     QString::fromStdString(pkg)),
+            &dlg);
         v->addWidget(head);
 
-        if (cmd.empty()) {
-            auto* tip = new QLabel("没认出发行版。请用你系统里的包管理器安装 JDK 25（LTS），装完点「重新检测」。", &dlg);
-            tip->setWordWrap(true);
-            v->addWidget(tip);
-        } else {
-            auto* hint = new QLabel(
-                QString("先刷新索引再装 <b>%1</b>（旧缓存里可能还没有 25）：").arg(QString::fromStdString(pkg)), &dlg);
-            hint->setWordWrap(true);
-            v->addWidget(hint);
+        auto* edit = new QLineEdit(QString::fromStdString(cmd), &dlg);
+        edit->setReadOnly(true);
+        edit->setCursorPosition(0);
+        v->addWidget(edit);
 
-            auto* edit = new QLineEdit(QString::fromStdString(cmd), &dlg);
-            edit->setReadOnly(true);
-            edit->setCursorPosition(0);
-            v->addWidget(edit);
+        auto* row = new QHBoxLayout();
+        auto* copyBtn = new QPushButton("复制命令", &dlg);
+        auto* runBtn = new QPushButton("在终端里运行", &dlg);
+        runBtn->setObjectName("primary");
+        row->addWidget(copyBtn);
+        row->addWidget(runBtn);
+        row->addStretch(1);
+        v->addLayout(row);
 
-            auto* row = new QHBoxLayout();
-            auto* copyBtn = new QPushButton("复制命令", &dlg);
-            auto* runBtn = new QPushButton("在终端里运行", &dlg);
-            runBtn->setObjectName("primary");
-            row->addWidget(copyBtn);
-            row->addWidget(runBtn);
-            row->addStretch(1);
-            v->addLayout(row);
-
-            connect(copyBtn, &QPushButton::clicked, &dlg, [&dlg, cmd] {
+        connect(copyBtn, &QPushButton::clicked, &dlg, [&dlg, cmd] {
+            QGuiApplication::clipboard()->setText(QString::fromStdString(cmd));
+            QMessageBox::information(&dlg, "已复制", "命令已复制到剪贴板，去终端里粘贴即可。");
+        });
+        connect(runBtn, &QPushButton::clicked, &dlg, [this, &dlg, cmd] {
+            if (!LauncherWindow::runInTerminal(QString::fromStdString(cmd))) {
                 QGuiApplication::clipboard()->setText(QString::fromStdString(cmd));
-                QMessageBox::information(&dlg, "已复制", "命令已复制到剪贴板，去终端里粘贴即可。");
-            });
-            connect(runBtn, &QPushButton::clicked, &dlg, [this, &dlg, cmd] {
-                if (!runInTerminal(QString::fromStdString(cmd))) {
-                    QGuiApplication::clipboard()->setText(QString::fromStdString(cmd));
-                    QMessageBox::information(&dlg, "没找到终端",
-                                             "命令已复制到剪贴板，请手动打开终端粘贴运行。");
-                }
-            });
-        }
-
-        auto* others = new QLabel(
-            QString("其它发行版：\n"
-                    "  Arch / Manjaro / CachyOS：%1\n"
-                    "  Debian / Ubuntu / Mint / Kali：%2\n"
-                    "  Fedora / RHEL / CentOS：%3\n"
-                    "  openSUSE：%4")
-                .arg(QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Pacman)),
-                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Apt)),
-                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Dnf)),
-                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Zypper))),
-            &dlg);
-        others->setObjectName("muted");
-        others->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        others->setWordWrap(true);
-        v->addWidget(others);
+                QMessageBox::information(&dlg, "没找到终端", "命令已复制到剪贴板，请手动打开终端粘贴运行。");
+            }
+        });
 
         auto* closeRow = new QHBoxLayout();
         closeRow->addStretch(1);
@@ -1035,15 +987,6 @@ private:
         const bool need = javaScanDone_ && !javaUsable_;
         runtimeCheck_->setVisible(need);
         runtimeCheck_->setChecked(need);
-    }
-
-    void goDownloadJava() {
-        if (rootStack_ && mainPage_) rootStack_->setCurrentWidget(mainPage_);
-        if (runtimeCheck_) {
-            runtimeCheck_->setVisible(true);
-            runtimeCheck_->setChecked(true);
-        }
-        if (nav_) nav_->setCurrentIndex(1);
     }
 
     QWidget* pageLaunch() {
@@ -4097,7 +4040,6 @@ private:
     QLabel* gateTitle_ = nullptr;
     QLabel* gateStatus_ = nullptr;
     QLabel* gateDetail_ = nullptr;
-    QPushButton* gateDownloadBtn_ = nullptr;
     QPushButton* gateSysBtn_ = nullptr;
     QCheckBox* runtimeCheck_ = nullptr;
     bool javaScanDone_ = false;
