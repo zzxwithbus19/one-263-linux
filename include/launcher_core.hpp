@@ -1845,6 +1845,83 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
 }
 
 // ------------------------------------------------------------ 游戏语言 ----
+// ------------------------------------------------ 系统包安装 JDK 25 ----
+// 启动器不替用户 sudo，也不替他们装系统包：只判断发行版、给出正确的命令。
+enum class PkgManager { Unknown, Pacman, Apt, Dnf, Yum, Zypper };
+
+inline std::string parseOsReleaseField(const std::string& text, const std::string& key) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(key + "=", 0) != 0) continue;
+        std::string v = line.substr(key.size() + 1);
+        if (!v.empty() && (v.front() == '"' || v.front() == '\'')) v.erase(v.begin());
+        if (!v.empty() && (v.back() == '"' || v.back() == '\'')) v.pop_back();
+        return v;
+    }
+    return {};
+}
+
+// 纯函数：方便测试；输入是 /etc/os-release 的全文
+inline PkgManager pkgManagerFromOsRelease(const std::string& text) {
+    std::string id = parseOsReleaseField(text, "ID");
+    std::string like = parseOsReleaseField(text, "ID_LIKE");
+    const std::string key = id + " " + like;
+    auto has = [&key](const char* needle) { return key.find(needle) != std::string::npos; };
+
+    if (has("arch") || has("manjaro") || has("endeavouros") || has("cachyos")) return PkgManager::Pacman;
+    if (has("debian") || has("ubuntu") || has("linuxmint") || has("pop") || has("elementary") ||
+        has("kali") || has("raspbian") || has("zorin") || has("neon") || has("deepin") || has("mx"))
+        return PkgManager::Apt;
+    if (has("suse")) return PkgManager::Zypper;
+    if (has("fedora") || has("rhel") || has("centos") || has("rocky") || has("almalinux") || has("oracle"))
+        return PkgManager::Dnf;
+    return PkgManager::Unknown;
+}
+
+inline std::string readOsRelease() {
+    if (auto t = fsx::readText("/etc/os-release")) return *t;
+    if (auto t = fsx::readText("/usr/lib/os-release")) return *t;
+    return {};
+}
+
+inline PkgManager detectPkgManager() { return pkgManagerFromOsRelease(readOsRelease()); }
+
+inline std::string pkgManagerName(PkgManager m) {
+    switch (m) {
+        case PkgManager::Pacman: return "pacman";
+        case PkgManager::Apt: return "apt";
+        case PkgManager::Dnf: return "dnf";
+        case PkgManager::Yum: return "yum";
+        case PkgManager::Zypper: return "zypper";
+        default: return "未知";
+    }
+}
+
+inline std::string jdk25Package(PkgManager m) {
+    switch (m) {
+        case PkgManager::Pacman: return "jdk25-openjdk";
+        case PkgManager::Apt: return "openjdk-25-jdk";
+        case PkgManager::Dnf:
+        case PkgManager::Yum:
+        case PkgManager::Zypper: return "java-25-openjdk-devel";
+        default: return {};
+    }
+}
+
+// pacman / apt 的索引不刷新就可能找不到 25，所以显式带上 -Syy / update；
+// dnf5、yum、zypper 在 install 时会自己刷新元数据（元数据过期才拉），不必额外加。
+inline std::string jdk25InstallCommand(PkgManager m) {
+    switch (m) {
+        case PkgManager::Pacman: return "sudo pacman -Syy --needed jdk25-openjdk";
+        case PkgManager::Apt: return "sudo apt update && sudo apt install openjdk-25-jdk";
+        case PkgManager::Dnf: return "sudo dnf install java-25-openjdk-devel";
+        case PkgManager::Yum: return "sudo yum install java-25-openjdk-devel";
+        case PkgManager::Zypper: return "sudo zypper install java-25-openjdk-devel";
+        default: return {};
+    }
+}
+
 inline std::string effectiveGameLanguage(const Config& c) {
     return c.language.empty() ? detectSystemLanguage() : c.language;
 }

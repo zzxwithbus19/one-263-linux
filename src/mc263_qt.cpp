@@ -856,9 +856,12 @@ private:
         gateDownloadBtn_->setObjectName("primary");
         gateDownloadBtn_->setDefault(true);
         auto* rescan = new QPushButton("重新检测", card);
+        gateSysBtn_ = new QPushButton("系统装 JDK 25", card);
+        gateSysBtn_->setToolTip("按发行版给出 pacman / apt / dnf / zypper 的安装命令（先刷新索引）");
         auto* manual = new QPushButton("手动指定 java…", card);
         auto* quit = new QPushButton("退出", card);
         row->addWidget(gateDownloadBtn_);
+        row->addWidget(gateSysBtn_);
         row->addWidget(rescan);
         row->addWidget(manual);
         row->addStretch(1);
@@ -869,6 +872,7 @@ private:
         outer->addStretch(1);
 
         connect(gateDownloadBtn_, &QPushButton::clicked, this, &LauncherWindow::goDownloadJava);
+        connect(gateSysBtn_, &QPushButton::clicked, this, &LauncherWindow::showJdkInstallHelp);
         connect(rescan, &QPushButton::clicked, this, [this] {
             gateStatus_->setText("正在重新检测…");
             refreshJava();
@@ -922,11 +926,107 @@ private:
             gateTitle_->setText("没有检测到可用的 Java");
             gateStatus_->setText(QString("Minecraft %1 需要 <b>Java %2 及以上</b>，当前系统里没有可用的 java。")
                                      .arg(ver, need));
-            gateDetail_->setText("点「下载 Java 运行时」去下载页：不满足要求时，"
-                                 "「Java 运行时」这一项会显示为蓝色并默认勾选，下载游戏时一并获取 Mojang Java 25。");
+            gateDetail_->setText("两种办法：点「系统装 JDK 25」按发行版用包管理器装（推荐，全局可用）；"
+                                 "或者点「下载 Java 运行时」去下载页勾「Java 运行时」，"
+                                 "下载游戏时一并获取 Mojang 的 Java 25（只给这个游戏目录用）。");
         }
         applyJavaAvailabilityToDownload();
         rootStack_->setCurrentWidget(gatePage_);
+    }
+
+    static bool runInTerminal(const QString& cmd) {
+        struct Term { const char* name; QStringList args; };
+        const QString keep = cmd + "; echo; read -n 1 -p '按任意键关闭…'";
+        const std::vector<Term> terms = {
+            {"kitty", {"--hold", "-e", "bash", "-lc", cmd}},
+            {"xdg-terminal-exec", {cmd}},
+            {"gnome-terminal", {"--", "bash", "-lc", keep}},
+            {"konsole", {"-e", "bash", "-lc", keep}},
+            {"xterm", {"-e", "bash", "-lc", keep}},
+        };
+        for (const auto& t : terms) {
+            if (QStandardPaths::findExecutable(QString::fromUtf8(t.name)).isEmpty()) continue;
+            return QProcess::startDetached(QString::fromUtf8(t.name), t.args);
+        }
+        return false;
+    }
+
+    void showJdkInstallHelp() {
+        const auto pm = core::detectPkgManager();
+        const std::string cmd = core::jdk25InstallCommand(pm);
+        const std::string pkg = core::jdk25Package(pm);
+
+        QDialog dlg(this);
+        dlg.setWindowTitle("用系统包安装 JDK 25（LTS）");
+        dlg.setMinimumWidth(640);
+        auto* v = new QVBoxLayout(&dlg);
+        v->setContentsMargins(22, 20, 22, 18);
+        v->setSpacing(12);
+
+        auto* head = new QLabel(
+            QString("检测到包管理器：<b>%1</b>").arg(QString::fromStdString(core::pkgManagerName(pm))), &dlg);
+        v->addWidget(head);
+
+        if (cmd.empty()) {
+            auto* tip = new QLabel("没认出发行版。请用你系统里的包管理器安装 JDK 25（LTS），装完点「重新检测」。", &dlg);
+            tip->setWordWrap(true);
+            v->addWidget(tip);
+        } else {
+            auto* hint = new QLabel(
+                QString("先刷新索引再装 <b>%1</b>（旧缓存里可能还没有 25）：").arg(QString::fromStdString(pkg)), &dlg);
+            hint->setWordWrap(true);
+            v->addWidget(hint);
+
+            auto* edit = new QLineEdit(QString::fromStdString(cmd), &dlg);
+            edit->setReadOnly(true);
+            edit->setCursorPosition(0);
+            v->addWidget(edit);
+
+            auto* row = new QHBoxLayout();
+            auto* copyBtn = new QPushButton("复制命令", &dlg);
+            auto* runBtn = new QPushButton("在终端里运行", &dlg);
+            runBtn->setObjectName("primary");
+            row->addWidget(copyBtn);
+            row->addWidget(runBtn);
+            row->addStretch(1);
+            v->addLayout(row);
+
+            connect(copyBtn, &QPushButton::clicked, &dlg, [&dlg, cmd] {
+                QGuiApplication::clipboard()->setText(QString::fromStdString(cmd));
+                QMessageBox::information(&dlg, "已复制", "命令已复制到剪贴板，去终端里粘贴即可。");
+            });
+            connect(runBtn, &QPushButton::clicked, &dlg, [this, &dlg, cmd] {
+                if (!runInTerminal(QString::fromStdString(cmd))) {
+                    QGuiApplication::clipboard()->setText(QString::fromStdString(cmd));
+                    QMessageBox::information(&dlg, "没找到终端",
+                                             "命令已复制到剪贴板，请手动打开终端粘贴运行。");
+                }
+            });
+        }
+
+        auto* others = new QLabel(
+            QString("其它发行版：\n"
+                    "  Arch / Manjaro / CachyOS：%1\n"
+                    "  Debian / Ubuntu / Mint / Kali：%2\n"
+                    "  Fedora / RHEL / CentOS：%3\n"
+                    "  openSUSE：%4")
+                .arg(QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Pacman)),
+                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Apt)),
+                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Dnf)),
+                     QString::fromStdString(core::jdk25InstallCommand(core::PkgManager::Zypper))),
+            &dlg);
+        others->setObjectName("muted");
+        others->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        others->setWordWrap(true);
+        v->addWidget(others);
+
+        auto* closeRow = new QHBoxLayout();
+        closeRow->addStretch(1);
+        auto* closeBtn = new QPushButton("关闭", &dlg);
+        closeRow->addWidget(closeBtn);
+        v->addLayout(closeRow);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dlg.exec();
     }
 
     // 下载页的「Java 运行时」只在没有可用 Java 时出现，蓝色高亮 + 默认勾选
@@ -3998,6 +4098,7 @@ private:
     QLabel* gateStatus_ = nullptr;
     QLabel* gateDetail_ = nullptr;
     QPushButton* gateDownloadBtn_ = nullptr;
+    QPushButton* gateSysBtn_ = nullptr;
     QCheckBox* runtimeCheck_ = nullptr;
     bool javaScanDone_ = false;
     bool javaUsable_ = false;

@@ -848,6 +848,23 @@ broken = "not-a-color"
         unsetenv("XDG_CURRENT_DESKTOP");
     }
 
+    // 18) 发行版 → JDK 25 安装命令
+    {
+        check(pkgManagerFromOsRelease("ID=arch\n") == PkgManager::Pacman, "JDK：Arch → pacman");
+        check(pkgManagerFromOsRelease("ID=debian\nID_LIKE=debian\n") == PkgManager::Apt, "JDK：Debian → apt");
+        check(pkgManagerFromOsRelease("ID=ubuntu\nID_LIKE=debian\n") == PkgManager::Apt, "JDK：Ubuntu → apt");
+        check(pkgManagerFromOsRelease("ID=kali\nID_LIKE=debian\n") == PkgManager::Apt, "JDK：Kali → apt");
+        check(pkgManagerFromOsRelease("ID=fedora\n") == PkgManager::Dnf, "JDK：Fedora → dnf");
+        check(pkgManagerFromOsRelease("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n") ==
+                  PkgManager::Zypper, "JDK：openSUSE → zypper");
+        check(pkgManagerFromOsRelease("ID=arch\nID_LIKE=arch\n") == PkgManager::Pacman, "JDK：Arch ID_LIKE 也对");
+        check(jdk25Package(PkgManager::Pacman) == "jdk25-openjdk", "JDK：Arch 包名 jdk25-openjdk");
+        check(jdk25Package(PkgManager::Apt) == "openjdk-25-jdk", "JDK：Debian 包名 openjdk-25-jdk");
+        check(jdk25InstallCommand(PkgManager::Pacman).find("-Syy") != std::string::npos, "JDK：pacman 带 -Syy");
+        check(jdk25InstallCommand(PkgManager::Apt).find("apt update") != std::string::npos, "JDK：apt 带 update");
+        check(jdk25InstallCommand(PkgManager::Dnf).find("makecache") == std::string::npos, "JDK：dnf 不额外刷新");
+    }
+
     std::cout << "core: " << passed << " 项通过\n";
     return 0;
 }
