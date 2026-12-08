@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using System.Diagnostics;
 using System.Text.Json.Nodes;
 
 namespace Mc263.Launcher;
@@ -98,7 +97,6 @@ public sealed class DirsPage : UserControl, IRefreshable
     internal static void OpenDir(string path)
     {
         if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
-        try { Process.Start(new ProcessStartInfo("xdg-open", path) { UseShellExecute = false }); }
-        catch { /* 没有 xdg-open 就算了 */ }
+        Host.Open(path);   // macOS 走 open，Linux 走 xdg-open
     }
 }

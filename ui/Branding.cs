@@ -34,9 +34,54 @@ public static class Branding
         if (!_hasOs)
             return Fallback(size);
 
-        Control mark = _icon is not null ? Icon(_icon, size) : InitialMark(size);
+        Control mark = _icon is not null
+            ? Icon(_icon, size)
+            : Host.IsMac ? ArtMark(size) : InitialMark(size);
         return Look.H(10, mark, Look.Text(_name, 16, bold: true));
     }
+
+    /// <summary>
+    /// macOS 用 fastfetch 的系统图标（config.jsonc 里 "type": "small" 打的就是这 7 行），
+    /// 原样搬过来按高度缩放，不重画 —— 形状一样才认得出是同一个标。
+    /// size 是整块高度，行高按行数均分。
+    /// </summary>
+    private static Control ArtMark(double size)
+    {
+        var lineHeight = size / MacArt.Length;
+        return new TextBlock
+        {
+            Text = string.Join('\n', MacArt),
+            FontFamily = Look.Mono,
+            FontSize = lineHeight * 0.95,
+            LineHeight = lineHeight,
+            Foreground = new SolidColorBrush(_accent),
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    // fastfetch 的 macos 内置图（--logo-type builtin / auto，正常大小那版），17 行逐字符照抄；
+    // 前面那些空格是版式的一部分，别 trim
+    private static readonly string[] MacArt =
+    [
+        "                     ..'",
+        "                 ,xNMM.",
+        "               .OMMMMo",
+        "               lMM\"",
+        "     .;loddo:.  .olloddol;.",
+        "   cKMMMMMMMMMMNWMMMMMMMMMM0:",
+        " .KMMMMMMMMMMMMMMMMMMMMMMMWd.",
+        " XMMMMMMMMMMMMMMMMMMMMMMMX.",
+        ";MMMMMMMMMMMMMMMMMMMMMMMM:",
+        ":MMMMMMMMMMMMMMMMMMMMMMMM:",
+        ".MMMMMMMMMMMMMMMMMMMMMMMMX.",
+        " kMMMMMMMMMMMMMMMMMMMMMMMMWd.",
+        " 'XMMMMMMMMMMMMMMMMMMMMMMMMMMk",
+        "  'XMMMMMMMMMMMMMMMMMMMMMMMMK.",
+        "    kMMMMMMMMMMMMMMMMMMMMMMd",
+        "     ;KMMMMMMMWXXWMMMMMMMk.",
+        "       \"cooc*\"    \"*coo'\"",
+    ];
 
     private static Control Icon(Bitmap icon, double size) => new Image
     {
@@ -72,6 +117,17 @@ public static class Branding
     {
         if (_loaded) return;
         _loaded = true;
+
+        // macOS 没有 os-release：名字 / 版本查 sw_vers。
+        // 系统图标是 .icns（Avalonia 的 Bitmap 读不了），所以直接走首字母标，颜色用系统强调色。
+        if (Host.IsMac)
+        {
+            var (macName, macVersion, _) = Host.MacSystem();
+            _hasOs = true;
+            _name = string.IsNullOrWhiteSpace(macVersion) ? macName : $"{macName} {macVersion}";
+            _accent = App.Accent;
+            return;
+        }
 
         // MC263_OS_ROOT 只给测试用：指到别的发行版 rootfs（例如挂载的 Debian/Arch 根）
         var root = Environment.GetEnvironmentVariable("MC263_OS_ROOT")?.TrimEnd('/') ?? "";

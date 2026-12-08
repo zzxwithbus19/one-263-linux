@@ -9,6 +9,10 @@ public static class Store
     public static JsonObject State { get; private set; } = [];
     public static bool GameRunning { get; set; }
 
+    /// <summary>第一次 state 成功读回来没有。没读到之前别写配置：控件回填会在布局阶段
+    /// 补触发一次选中变化，那时写盘等于拿空状态去覆盖用户的 config.json。</summary>
+    public static bool Ready { get; private set; }
+
     /// <summary>状态或配置变了（已在 UI 线程上触发）。</summary>
     public static event Action? Changed;
 
@@ -45,7 +49,7 @@ public static class Store
     public static async Task RefreshAsync()
     {
         var r = await Core.RunAsync(null, CancellationToken.None, "state");
-        if (r is JsonObject o) State = o;
+        if (r is JsonObject o) { State = o; Ready = true; }
         Dispatcher.UIThread.Post(() => Changed?.Invoke());
     }
 

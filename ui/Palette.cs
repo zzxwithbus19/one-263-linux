@@ -8,7 +8,8 @@ namespace Mc263.Launcher;
 /// 强调色按 C++ 版（mc263_qt.cpp applyPalette）的同一套来源自动识别，不再写死一个绿：
 ///   1. MC263_PALETTE 指定的色板文件
 ///   2. Noctalia / nyxuri 的 Material You 色板（~/.cache/…/palette.toml）
-///   3. 系统强调色：KDE 的 kdeglobals、GNOME 的 gsettings accent-color
+///   3. 系统强调色：macOS 的 AppleHighlightColor / AppleAccentColor、
+///      KDE 的 kdeglobals、GNOME 的 gsettings accent-color
 ///   4. 都没有就退到默认蓝
 /// 只取色板里的 primary（M3 的强调色）；底色仍是界面自己的深色。
 /// </summary>
@@ -41,6 +42,10 @@ internal static class ThemeProbe
             var primary = ReadTomlPrimary(path);
             if (primary is not null) return new("palette", path, primary);
         }
+        // macOS：系统设置 → 外观 → 强调色（Nyxuri 之类色板在上一步已经先命中了）
+        if (Host.IsMac)
+            return MacAccent() is { } mac ? new("macos", "系统强调色", mac) : new("fallback", "默认蓝", null);
+
         if (KdeAccent() is { } kde) return new("kde", "kdeglobals", kde);
         if (GnomeAccent() is { } gnome) return new("gnome", "gsettings accent-color", gnome);
         return new("fallback", "默认蓝", null);
@@ -91,6 +96,43 @@ internal static class ThemeProbe
             return null;
         }
     }
+
+    // macOS 的强调色在 ~/Library/Preferences/.GlobalPreferences.plist：
+    //   AppleHighlightColor = "0.968627 0.831373 1.000000 Purple"（0..1 浮点，最准）
+    //   AppleAccentColor    = -1 多彩 / 0 红 / 1 橙 / 2 黄 / 3 绿 / 4 蓝 / 5 紫 / 6 粉 / 7 石墨
+    // 两个都没设过就是默认蓝。
+    private static Color? MacAccent()
+    {
+        var highlight = Host.Run("defaults", "read", "-g", "AppleHighlightColor");
+        if (highlight is not null)
+        {
+            var parts = highlight.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 3 &&
+                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var r) &&
+                double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var g) &&
+                double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var b))
+                return Color.FromRgb(Channel(r), Channel(g), Channel(b));
+        }
+        if (Host.Run("defaults", "read", "-g", "AppleAccentColor") is { } idx &&
+            int.TryParse(idx.Trim(), out var i) && MacAccents.TryGetValue(i, out var hex))
+            return Color.Parse(hex);
+        return Color.Parse("#007aff");
+    }
+
+    private static byte Channel(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);
+
+    private static readonly Dictionary<int, string> MacAccents = new()
+    {
+        [-1] = "#007aff", // 多彩（默认）
+        [0] = "#ff5257",  // 红
+        [1] = "#f7821b",  // 橙
+        [2] = "#ffc600",  // 黄
+        [3] = "#62ba46",  // 绿
+        [4] = "#007aff",  // 蓝
+        [5] = "#a550a7",  // 紫
+        [6] = "#f74f9e",  // 粉
+        [7] = "#8c8c8c",  // 石墨
+    };
 
     // KDE 6 写在 [General] AccentColor=，老配色方案在 [Colors:Selection] BackgroundNormal=
     private static Color? KdeAccent()

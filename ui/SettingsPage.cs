@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
-using System.Diagnostics;
 using System.Text.Json.Nodes;
 
 namespace Mc263.Launcher;
@@ -12,8 +11,11 @@ public sealed class SettingsPage : UserControl, IRefreshable
 {
     private static readonly string[] Mirrors = ["official", "bmclapi", "custom"];
     private static readonly string[] MirrorNames = ["官方源（piston-meta）", "BMCLAPI 镜像", "自定义镜像 URL"];
-    private static readonly string[] Displays = ["auto", "wayland", "x11"];
-    private static readonly string[] DisplayNames = ["自动（让游戏自己选）", "Wayland 原生", "XWayland（X11）"];
+    // Wayland / XWayland 是 Linux 的说法；macOS 上游戏走 Metal，不摆这两项
+    private static readonly string[] Displays = Host.IsLinux ? ["auto", "wayland", "x11"] : ["auto"];
+    private static readonly string[] DisplayNames = Host.IsLinux
+        ? ["自动（让游戏自己选）", "Wayland 原生", "XWayland（X11）"]
+        : ["自动（让游戏自己选）"];
 
     private readonly MainWindow _shell;
     private readonly TextBox _user = Look.Box("", "Player", null, 240);
@@ -85,10 +87,28 @@ public sealed class SettingsPage : UserControl, IRefreshable
         _javaPath.Text = Store.S(cfg, "javaPath");
         _jvmArgs.Text = string.Join(' ', (cfg["extraJvmArgs"] as JsonArray ?? []).Select(a => a?.ToString() ?? ""));
         _about.Text =
-            $"mc263 · C#（Avalonia）界面 + C++ 核心\n核心：{Core.Bin}\n数据根：{Store.S(Store.Layout, "root")}\n" +
+            $"mc263 · C#（Avalonia）界面 + C++ 核心\n核心：{CorePath()}\n数据根：{Store.S(Store.Layout, "root")}\n" +
             $"运行时：.NET {Environment.Version} · {Store.S(Store.State, "arch")} · 物理 {Look.HumanSize(Store.N(Store.State, "memoryMb") * 1024 * 1024)}\n" +
-            $"会话：{(Store.B(Store.State, "wayland") ? "Wayland" : "X11")}{(Store.B(Store.State, "niri") ? "（niri）" : "")} · 下载源 {Store.S(cfg, "mirror", "official")}\n" +
+            $"会话：{SessionNote()} · 下载源 {Store.S(cfg, "mirror", "official")}\n" +
             $"强调色：{App.AccentFrom}（#{App.Accent.R:X2}{App.Accent.G:X2}{App.Accent.B:X2}）";
+    }
+
+    /// <summary>核心路径：还没编出来时别抛，页面上写一行提示就够了（macOS 分支就这样先跑界面）。</summary>
+    private static string CorePath()
+    {
+        try { return Core.Bin; }
+        catch (CoreException) { return "未找到 mc263-core（先 make，或 MC263_CORE=<路径>）"; }
+    }
+
+    /// <summary>会话一行：macOS 是 Quartz，Linux 才分 Wayland / X11。</summary>
+    private static string SessionNote()
+    {
+        if (Host.IsMac)
+        {
+            var (_, version, build) = Host.MacSystem();
+            return $"macOS {version}（Quartz）· {build}";
+        }
+        return $"{(Store.B(Store.State, "wayland") ? "Wayland" : "X11")}{(Store.B(Store.State, "niri") ? "（niri）" : "")}";
     }
 
     private async Task SaveAsync()
@@ -137,9 +157,5 @@ public sealed class SettingsPage : UserControl, IRefreshable
         catch (Exception ex) { _shell.Fail("兼容性检查", ex); }
     }
 
-    private static void OpenUrl(string url)
-    {
-        try { Process.Start(new ProcessStartInfo("xdg-open", url) { UseShellExecute = false }); }
-        catch { /* 没有 xdg-open 就算了 */ }
-    }
+    private static void OpenUrl(string url) => Host.Open(url);   // macOS 走 open，Linux 走 xdg-open
 }

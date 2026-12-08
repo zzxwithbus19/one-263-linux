@@ -238,8 +238,9 @@ public sealed class App : Application
 /// <summary>调色板 + 一组小工厂：所有页面共用，保证版式一致。</summary>
 internal static class Look
 {
-    public static readonly FontFamily Mono = new("Noto Sans Mono, DejaVu Sans Mono, monospace");
-    public static readonly FontFamily Sans = new("Noto Sans CJK SC, Noto Sans, DejaVu Sans, sans-serif");
+    // 字体按平台选（macOS: SF Mono / PingFang，Linux: Noto / DejaVu），见 Host.cs
+    public static readonly FontFamily Mono = Host.Mono;
+    public static readonly FontFamily Sans = Host.Sans;
 
     public static SolidColorBrush Brush(Color c) => new(c);
 

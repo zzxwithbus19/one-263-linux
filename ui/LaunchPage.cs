@@ -15,7 +15,13 @@ public sealed class LaunchPage : UserControl, IRefreshable
     private readonly MainWindow _shell;
     private readonly ComboBox _version = Look.Select([], 0, null, 300);
     private readonly ComboBox _java = Look.Select([], 0, null, 300);
-    private readonly ComboBox _display = Look.Select(["自动（让游戏自己选）", "Wayland 原生", "XWayland（X11）"], 0, null, 300);
+
+    // Wayland / XWayland 是 Linux 的说法；macOS 上只有「自动」（游戏自己挑 Metal）
+    private static readonly string[] DisplayItems = Host.IsLinux
+        ? ["自动（让游戏自己选）", "Wayland 原生", "XWayland（X11）"]
+        : ["自动（让游戏自己选）"];
+
+    private readonly ComboBox _display = Look.Select(DisplayItems, 0, null, 300);
     private readonly CheckBox _autoMem = Look.Check("自动（交给 JVM 按物理内存决定）", true);
     private readonly Slider _mem;
     private readonly TextBlock _memLabel = Look.Text("", 12, App.Ink2, mono: true);
@@ -159,7 +165,8 @@ public sealed class LaunchPage : UserControl, IRefreshable
             _mem.Maximum = Math.Min(16384, Math.Max(2048, Store.N(Store.State, "memoryMb", 8192) / 2));
             _mem.Value = memMb;
             _memLabel.Text = autoMem ? "自动" : $"{memMb:0} MB · 堆上限";
-            _display.SelectedIndex = Store.S(cfg, "gameDisplay", "auto") switch { "wayland" => 1, "x11" => 2, _ => 0 };
+            var display = Store.S(cfg, "gameDisplay", "auto") switch { "wayland" => 1, "x11" => 2, _ => 0 };
+            _display.SelectedIndex = Math.Min(display, DisplayItems.Length - 1);
             _user.Text = Store.S(cfg, "username");
         }
         finally
@@ -175,6 +182,9 @@ public sealed class LaunchPage : UserControl, IRefreshable
 
     private async Task SaveAsync(JsonObject patch)
     {
+        // 状态还没读回来（核心没编好 / 起不来）就别写：控件回填会在布局阶段补触发一次选中变化，
+        // 那时把空状态写回去只会得到一条"保存失败"的红字，还会盖掉真正的错误
+        if (!Store.Ready) return;
         // 值和现状一样就别写盘、也别起子进程（选中项在布局阶段回填时会触发一次）
         var same = patch.All(kv =>
         {

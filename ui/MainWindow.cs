@@ -30,14 +30,17 @@ public sealed class MainWindow : Window
 
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("56,*,30"),
+            // 顶栏高度：Linux 56 够放 PNG 图标；macOS 的品牌位是 17 行 ASCII，
+            // 56px 只剩 3.3px 一行要糊成条纹，加高到 72 才立得住
+            RowDefinitions = new RowDefinitions(Host.IsMac ? "72,*,30" : "56,*,30"),
             Background = new SolidColorBrush(App.Paper),
         };
 
         // ---- 顶栏 ----
         var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        // 占位品牌：系统发行版图标 + 名称（见 Branding.cs）
-        var left = Look.H(10, Branding.Mark(24));
+        // 占位品牌：系统发行版图标 + 名称（见 Branding.cs）。
+        // macOS 那个是 7 行 ASCII，得给足高度才看得出形状
+        var left = Look.H(10, Branding.Mark(Host.IsMac ? 64 : 24));
         left.Margin = new Thickness(20, 0, 24, 0);
         left.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(left);
@@ -46,8 +49,10 @@ public sealed class MainWindow : Window
         _tabs = new Border[Pages.Length];
         for (var i = 0; i < Pages.Length; i++)
         {
+            // 注意：lambda 里不能直接引 i。for 的 i 是同一个变量，循环结束后等于
+            // Pages.Length，鼠标一划到页签上就是 IndexOutOfRange —— 所以先存进局部变量。
             var idx = i;
-            _tabs[i] = new Border
+            var tab = new Border
             {
                 Child = Look.Text(Pages[i], 13, App.Ink2),
                 Padding = new Thickness(12, 6, 12, 6),
@@ -56,17 +61,18 @@ public sealed class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
             };
-            _tabs[i].PointerPressed += (_, _) => Select(idx);
+            _tabs[i] = tab;
+            tab.PointerPressed += (_, _) => Select(idx);
             // 悬停给一层浅底，选中态由 Select 上色（两者互斥，选中时不再变）
-            _tabs[i].PointerEntered += (_, _) =>
+            tab.PointerEntered += (_, _) =>
             {
-                if (idx != _current) _tabs[i].Background = new SolidColorBrush(App.Hover);
+                if (idx != _current) tab.Background = new SolidColorBrush(App.Hover);
             };
-            _tabs[i].PointerExited += (_, _) =>
+            tab.PointerExited += (_, _) =>
             {
-                if (idx != _current) _tabs[i].Background = new SolidColorBrush(Colors.Transparent);
+                if (idx != _current) tab.Background = new SolidColorBrush(Colors.Transparent);
             };
-            tabs.Children.Add(_tabs[i]);
+            tabs.Children.Add(tab);
         }
         Grid.SetColumn(tabs, 1);
         bar.Children.Add(tabs);
