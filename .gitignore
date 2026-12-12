@@ -83,3 +83,4 @@ appimage-build/
 .Trash-0/
 .DS_Store
 Thumbs.db
+install.sh
