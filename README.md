@@ -15,9 +15,9 @@
 ---
 
 
-##### 许可：AGPL-3.0-or-later [LICENSE](LICENSE)
+##### 许可： [LICENSE](LICENSE)
 
-在Linux上的**Wayland**应用  ( Kde palasma,Gnome等默认主流显示协议)
+在Linux上的**Wayland**应用  ( Kde plasma,Gnome等默认主流显示协议)
 
 这是ELF可执行文件的行为
 ``` 
