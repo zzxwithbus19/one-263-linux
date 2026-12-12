@@ -24,7 +24,7 @@ COMMON   := $(STD) $(OPT) $(WARN) $(INCLUDES)
 
 # 体积优先：GCC 基线用 -Os，测试仍用 -O2；CXX=clang++ 时退回 -Oz（仅兼容验证）
 APP_OPT      ?= $(if $(findstring clang,$(CXX)),-Oz,-Os)
-APP_SECTIONS := -ffunction-sections -fdata-sections
+APP_SECTIONS := -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden
 APP_COMMON   := $(STD) $(APP_OPT) $(WARN) $(INCLUDES) $(APP_SECTIONS)
 
 # clang + lld 时启用 LTO / ICF；没有 lld 就退回普通链接，避免新增强制依赖
@@ -39,7 +39,7 @@ ifeq ($(findstring clang,$(CXX)),clang)
 else
   APP_LDFLAGS := -flto
 endif
-APP_LDFLAGS += -Wl,--gc-sections -Wl,--as-needed -s
+APP_LDFLAGS += -Wl,--gc-sections -Wl,--as-needed -Wl,-z,pack-relative-relocs -s
 
 BUILD     := build
 DIST      := dist
@@ -80,7 +80,7 @@ all: $(QT_APP)
 # Qt6 启动器：无 Q_OBJECT / 无需 moc，单个 ELF
 $(QT_APP): src/mc263_qt.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
-	$(CXX) $(APP_COMMON) $(APP_LDFLAGS) -rdynamic -pthread -fPIC $(QT6_CFLAGS) $< -o $@ $(QT6_LIBS)
+	$(CXX) $(APP_COMMON) $(APP_LDFLAGS) -pthread -fPIC $(QT6_CFLAGS) $< -o $@ $(QT6_LIBS)
 
 # 核心逻辑离线单测（不依赖 Qt）
 $(CORE_TEST): tests/core_test.cpp $(HEADERS)

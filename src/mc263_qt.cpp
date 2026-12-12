@@ -5,7 +5,7 @@
 // Java 探测与兼容性查验：std::thread 后台执行，QMetaObject::invokeMethod 回主线程刷 UI；
 // 启动：QProcess 异步 exec java，主线程显示日志。全程不阻塞界面。
 //
-// 构建：make USE_QT6=1（只链接 Qt6Widgets/Qt6Gui/Qt6Core，不需要 moc / Q_OBJECT）
+// 构建：make（只链接 Qt6Widgets/Qt6Gui/Qt6Core，不需要 moc / Q_OBJECT）
 //
 // 显示后端：启动时按会话自动选择 Wayland / XWayland（见 core::choosePlatform），
 // 显式 QT_QPA_PLATFORM=... 或 -platform ... 始终优先；「关于」页会显示当前实际后端。
@@ -417,6 +417,28 @@ static void setCardTitle(QGroupBox* box, QLayout* lay, const QString& text) {
     t->setObjectName("cardTitle");
     if (auto* vb = qobject_cast<QVBoxLayout*>(lay)) vb->insertWidget(0, t);
     else if (auto* fm = qobject_cast<QFormLayout*>(lay)) fm->insertRow(0, t);
+}
+
+static QTableWidget* makeTable(QWidget* parent, const QStringList& headers,
+                               QAbstractItemView::SelectionMode selection =
+                                   QAbstractItemView::SingleSelection) {
+    auto* table = new QTableWidget(0, headers.size(), parent);
+    table->setHorizontalHeaderLabels(headers);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->verticalHeader()->setVisible(false);
+    table->setShowGrid(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(selection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    return table;
+}
+
+static void openDirectory(const std::filesystem::path& dir, bool create = false) {
+    if (create) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(dir.string())));
 }
 
 // 表格默认行高偏矮、整体容易被布局压缩成一条，这里统一给个舒适的最小高度
@@ -1105,13 +1127,10 @@ private:
             if (launchState_) launchState_->setText("日志已清空");
         });
         connect(openDirBtn, &QPushButton::clicked, this, [this] {
-            QProcess::startDetached("xdg-open", {QString::fromStdString(layout_.gameDir.string())});
+            openDirectory(layout_.gameDir);
         });
         connect(noteBtn, &QPushButton::clicked, this, [this] {
-            const auto dir = layout_.gameDir / "note";
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            QProcess::startDetached("xdg-open", {QString::fromStdString(dir.string())});
+            openDirectory(layout_.gameDir / "note", true);
         });
         return w;
     }
@@ -1328,18 +1347,11 @@ private:
                 [this](int) { updateLoaderCardVisibility(); });
 
 
-        modTable_ = new QTableWidget(0, 4, w);
-        modTable_->setHorizontalHeaderLabels({"Mod", "作者", "下载量", "说明"});
-        modTable_->horizontalHeader()->setStretchLastSection(true);
+        modTable_ = makeTable(w, {"Mod", "作者", "下载量", "说明"});
         modTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         modTable_->horizontalHeader()->resizeSection(0, 230);
         modTable_->horizontalHeader()->resizeSection(1, 130);
         modTable_->horizontalHeader()->resizeSection(2, 90);
-        modTable_->verticalHeader()->setVisible(false);
-        modTable_->setShowGrid(false);
-        modTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        modTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-        modTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         modTable_->setAlternatingRowColors(true);
         v->addWidget(modTable_, 2);
 
@@ -1372,10 +1384,7 @@ private:
         connect(loaderCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { refreshLoaderVersions(); });
         connect(openMods, &QPushButton::clicked, this, [this] {
-            const auto dir = currentModsDir();
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            QProcess::startDetached("xdg-open", {QString::fromStdString(dir.string())});
+            openDirectory(currentModsDir(), true);
         });
         return w;
     }
@@ -2326,8 +2335,7 @@ private:
         auto* ibox = new QGroupBox("已装 Mod（当前版本目录）", parent);
         auto* iv = new QVBoxLayout(ibox);
         setCardTitle(ibox, iv, "已装 Mod（当前版本目录）");
-        instModTable_ = new QTableWidget(0, 2, ibox);
-        instModTable_->setHorizontalHeaderLabels({"文件", "状态"});
+        instModTable_ = makeTable(ibox, {"文件", "状态"}, QAbstractItemView::ExtendedSelection);
         instModTable_->horizontalHeader()->setStretchLastSection(false);
         instModTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         instModTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -2335,11 +2343,6 @@ private:
         instModTable_->setWordWrap(true);
         instModTable_->setTextElideMode(Qt::ElideNone);
         instModTable_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        instModTable_->verticalHeader()->setVisible(false);
-        instModTable_->setShowGrid(false);
-        instModTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        instModTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        instModTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         enlargeTable(instModTable_, 7);
         iv->addWidget(instModTable_, 1);
         auto* mrow = new QHBoxLayout();
@@ -2364,10 +2367,7 @@ private:
         connect(iDelete, &QPushButton::clicked, this, &LauncherWindow::deleteInstalledMod);
         connect(iUpdate, &QPushButton::clicked, this, &LauncherWindow::updateInstalledMods);
         connect(iOpen, &QPushButton::clicked, this, [this] {
-            const auto dir = currentModsDir();
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            QProcess::startDetached("xdg-open", {QString::fromStdString(dir.string())});
+            openDirectory(currentModsDir(), true);
         });
         return ibox;
     }
@@ -2424,12 +2424,7 @@ private:
         auto* jbox = new QGroupBox("可用的 Java", right);
         auto* jv = new QVBoxLayout(jbox);
         setCardTitle(jbox, jv, "可用的 Java");
-        javaTable_ = new QTableWidget(0, 4, right);
-        javaTable_->setHorizontalHeaderLabels({"路径", "版本", "来源", "状态"});
-        javaTable_->horizontalHeader()->setStretchLastSection(true);
-        javaTable_->verticalHeader()->setVisible(false);
-        javaTable_->setShowGrid(false);
-        javaTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        javaTable_ = makeTable(right, {"路径", "版本", "来源", "状态"});
         enlargeTable(javaTable_, 4);
         jv->addWidget(javaTable_);
         javaCombo_ = new QComboBox(right);
@@ -2479,12 +2474,7 @@ private:
         auto* cbox = new QGroupBox("兼容性查验", right);
         auto* cv = new QVBoxLayout(cbox);
         setCardTitle(cbox, cv, "兼容性查验");
-        compatTable_ = new QTableWidget(0, 3, right);
-        compatTable_->setHorizontalHeaderLabels({"检查项", "状态", "说明"});
-        compatTable_->horizontalHeader()->setStretchLastSection(true);
-        compatTable_->verticalHeader()->setVisible(false);
-        compatTable_->setShowGrid(false);
-        compatTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        compatTable_ = makeTable(right, {"检查项", "状态", "说明"});
         enlargeTable(compatTable_, 4);
         cv->addWidget(compatTable_);
         compatState_ = new QLabel("尚未检查", right);
@@ -2537,9 +2527,7 @@ private:
         connect(openDirBtn, &QPushButton::clicked, this, [this] {
             const auto* it = verList_->currentItem();
             if (!it) return;
-            QProcess::startDetached(
-                "xdg-open",
-                {QString::fromStdString(layout_.versionDir(it->text().toStdString()).string())});
+            openDirectory(layout_.versionDir(it->text().toStdString()));
         });
         connect(rescan, &QPushButton::clicked, this, &LauncherWindow::refreshJava);
         connect(manual, &QPushButton::clicked, this, [this] {
@@ -2658,15 +2646,10 @@ private:
         drow->addWidget(browseBtn_);
         bv->addLayout(drow);
 
-        dirsTable_ = new QTableWidget(0, 4, box);
-        dirsTable_->setHorizontalHeaderLabels({"目录", "版本数", "mods", "当前"});
+        dirsTable_ = makeTable(box, {"目录", "版本数", "mods", "当前"});
+        dirsTable_->horizontalHeader()->setStretchLastSection(false);
         dirsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         dirsTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        dirsTable_->verticalHeader()->setVisible(false);
-        dirsTable_->setShowGrid(false);
-        dirsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        dirsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-        dirsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         bv->addWidget(dirsTable_, 1);
 
         auto* row = new QHBoxLayout();
@@ -2697,7 +2680,7 @@ private:
             refreshLocalVersions();
         });
         connect(openBtn, &QPushButton::clicked, this, [this] {
-            QProcess::startDetached("xdg-open", {QString::fromStdString(layout_.gameDir.string())});
+            openDirectory(layout_.gameDir);
         });
         refreshGameDirs();
         return w;
@@ -2711,18 +2694,6 @@ private:
         if (idx == 2) return base / "shaderpacks";
         if (idx == 3) return core::trashRoot(layout_);   // 回收站是全局的，不按版本分
         return base / "saves";
-    }
-
-    QTableWidget* makeResTable(QWidget* parent, const QStringList& headers) {
-        auto* t = new QTableWidget(0, headers.size(), parent);
-        t->setHorizontalHeaderLabels(headers);
-        t->horizontalHeader()->setStretchLastSection(true);
-        t->verticalHeader()->setVisible(false);
-        t->setShowGrid(false);
-        t->setSelectionBehavior(QAbstractItemView::SelectRows);
-        t->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        return t;
     }
 
     void fillResTable(QTableWidget* table, const std::filesystem::path& dir, bool onlyDirs) {
@@ -2798,10 +2769,10 @@ private:
                       "下载资源包与光影请到「资源下载」页");
 
         resTabs_ = new QTabWidget(w);
-        savesTable_ = makeResTable(w, {"世界名", "状态", "大小"});
-        packsTable_ = makeResTable(w, {"资源包", "状态", "大小"});
-        shadersTable_ = makeResTable(w, {"光影包", "状态", "大小"});
-        trashTable_ = makeResTable(w, {"名称", "删除时间", "大小"});
+        savesTable_ = makeTable(w, {"世界名", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
+        packsTable_ = makeTable(w, {"资源包", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
+        shadersTable_ = makeTable(w, {"光影包", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
+        trashTable_ = makeTable(w, {"名称", "删除时间", "大小"}, QAbstractItemView::ExtendedSelection);
         resTabs_->addTab(savesTable_, "世界");
         resTabs_->addTab(packsTable_, "资源包");
         resTabs_->addTab(shadersTable_, "光影");
@@ -2966,10 +2937,7 @@ private:
             refreshResources();
         });
         connect(openBtn, &QPushButton::clicked, this, [this] {
-            const auto dir = currentResDir();
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
-            QProcess::startDetached("xdg-open", {QString::fromStdString(dir.string())});
+            openDirectory(currentResDir(), true);
         });
 
         refreshResources();
