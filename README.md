@@ -1,61 +1,77 @@
-# Minecraft 26.3 Linux 启动器
-
-> 许可：AGPL-3.0-or-later（ [LICENSE](LICENSE)）
-
-Wayland 原生
-
-```
-mc263-qt                 ← 唯一可执行文件（约 1.2 MB）
-minecraft/               ← 游戏目录（首次运行自动建，可在设置里改）
-.mc263/
-└── config.json          版本 / 内存 / Java / 镜像 / 组件（改完即存）
-```
-
->安装目录放 在`~/.local/share/mc263/`。
+# 单个可执行文件的Linux启动器！
 
 ---
 
-## 1. 安装
+## -1. 不支持Linux mint22.3及其多个桌面版本
 
-支持 **Debian 14+（GCC 16.2.0+）、Fedora 44/45（GCC 16.2.1+）、Arch Linux（GCC 16.2.1+）**。
+**如果你在使用Linux mint22.3** 请转向beta的mint27或者Debian-testing 以继续个人的日常使用//它们能完全胜任这一点
+我认为mint**不应该纳入主流的支持范围**，这里也**没有对于Ubuntu的发版**
 
-编译基线统一为 **ISO C++26 / GCC 16**：默认 `make` 走 `g++`，Qt 侧 Debian 14 与 Fedora 45 为 **Qt 6.11.2**、Arch 为 **Qt 6.12**（代码只用 ≥ 6.11 的稳定 API，两版都要能编）。
-三个 C++ 分支（`main` / `fedora` / `Mac-os`）共用这套基线；macOS 支持单独在 `Mac-os` 分支推进，该分支同样用 Homebrew GCC 16（`g++-16`），
-**不以 AppleClang 为基线**。`CXX=clang++ make` 仅作可选的兼容验证，不进验收门禁。
+### -1.1 支持Kali 但不一定完全能运行
+如果你是一个真正使用的Kali用户，请怀疑自己为什么会读这个破项目的README
+//好吧你赢了
+//嘉豪你开心了吧，去动更简单的Arch Linux啊
 
-### 1.1 快捷安装
+---
 
-```zsh
-curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
-bash ./install.sh        # 或者 zsh ./install.sh
+
+##### 许可：AGPL-3.0-or-later [LICENSE](LICENSE)
+
+在Linux上的**Wayland**应用  ( Kde palasma,Gnome等默认主流显示协议)
+
+这是ELF可执行文件的行为
+``` 
+mc263-qt                 ← 唯一可执行文件（约 700k）
+minecraft/               ← 游戏目录（首次运行自动建立）
+.mc263/
+└── config.json          ← 组件配置选项
 ```
 
-脚本用 bash 写，不要用 `./install.sh`（下载来的文件没有可执行位）或 `curl … | sh`
-（Kali 等系统的 `/bin/sh` 是 dash，会直接语法报错）。脚本里会先做一次 shell 检查，
-真被 dash 跑到也会提示改用 `bash ./install.sh`。
+---
+
+## 0. 免责说明
+预编译包的支持范围本仓库有3个分支，手动更改的README不一定准确，所以每个分支对应的README各不相同，请阅读各自的README
+
+本分支核心为 **Qt 6.11及以上版本的图形界面** ：
+
+---
+
+
+## 1. 项目说明
+支持 **Debian 14 (testing/sid)、Arch Linux及其衍生发行版**。
+
+编译基线为GCC,Clang不做官方支持(虽然说可用)
+
+### 1.1 快捷安装预编译包
+
+``` zsh 
+//之所以显示zsh是因为我不用bash
+//如果你在用bash或dash,则我不会确认你的稳定性
+//该命令由Ai给出
+curl -fsSLO https://raw.githubusercontent.com/zzxwithbus19/one-263-linux/main/install.sh
+bash ./install.sh        
+```
+
+脚本用 **** 写，不要用 `./install.sh`（下载来的文件没有可执行位）
+//Kali 等系统的 `/bin/sh` 是 dash，会直接语法报错
+//脚本里会先做一次 shell 检查
 
 ### 1.2 免安装 ELF（约1M）
 
-`mc263-qt-26.3-x86_64` 是单独一个二进制，需要运行时前置
+`mc263-qt` 是单独一个二进制，需要前置运行时
 
-```zsh
-sudo pacman -S --needed qt6-base qt6-wayland  //for example
+```sh
+sudo pacman -S qt6-base qt6-wayland  //Arch Linux
 ```
 
-> 有Qt6的其它发行版也能这么跑；为了包管理方便，请使用对应发行版的完整打包哦
-
- ---
-
-## 2.特别说明
-
-***版本隔离（始终开启，没有关闭开关）***
+> 有Qt6的其它发行版也能这么跑；为了维护方便，请使用对应发行版的完整打包
 
 ---
 
-## 3. 仓库结构
+## 2. 仓库结构
 
 ```
-mc26-one/
+one-263-linux/
 ├── Makefile                    all / check / rpm / arch / deb / info / clean
 ├── README.md
 ├── install.sh                  一键安装（pacman / deb / rpm / ELF 自动选择 + 摘要校验）
@@ -91,20 +107,11 @@ mc26-one/
 
 ---
 
-## 4. 常见问题
-
-
-**Q：没有 Java 能先下游戏吗？**
-A：能。检测不到 Java 时，下载页会自动出现蓝色「Java 运行时」并默认勾选，下完即可启动。
-
-
-**Q：能登录正版账号吗？**
-A：**暂时不能**。启动参数是离线模式（`--accessToken 0 --userType legacy`），只能玩单人 / 局域网。
-正版登录需要 Microsoft OAuth → Xbox Live → XSTS → Minecraft Services，尚未实现。
+#### 3. 如果你是一个Linux小白，在开启程序时会弹出下载Java的页面，请不要惊慌，打开你的konsole按照给予的命令操作
 
 ---
 
-## 5. 许可与法律声明
+## 4. 许可与法律声明
 
 本项目源码采用 **AGPL-3.0-or-later**。
 
