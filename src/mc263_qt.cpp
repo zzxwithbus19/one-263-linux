@@ -292,6 +292,10 @@ QTabBar::tab:selected { background: @accentSoft@; color: @accent@; font-weight: 
 QLabel#pageTitle { font-size: 19px; font-weight: 600; }
 QLabel#pageSubtitle { color: @muted@; font-size: 12px; }
 QLabel#muted { color: @muted@; }
+QLabel#versionBadge {
+    background: @accentSoft@; color: @accent@; border-radius: 8px; padding: 4px 8px;
+    font-family: monospace; font-size: 11px;
+}
 
 /* 卡片 */
 QGroupBox {
@@ -320,6 +324,9 @@ QPushButton#primary {
 }
 QPushButton#primary:hover { background: @accentHover@; border-color: @accentHover@; color: #ffffff; }
 QPushButton#primary:disabled { background: @border@; border-color: @border@; color: @muted@; }
+QPushButton#danger { color: #ef7369; border-color: #ef7369; }
+QPushButton#danger:hover { background: #2b1618; color: #ef7369; }
+QPushButton#danger:disabled { color: @muted@; border-color: @border@; background: @window@; }
 
 /* 输入 */
 QLineEdit, QComboBox, QSpinBox {
@@ -408,6 +415,37 @@ static void dirUsage(const std::filesystem::path& root, int& files, uint64_t& by
             files++;
         }
     }
+}
+
+static QString distroName() {
+    QFile file("/etc/os-release");
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QStringLiteral("mc263");
+    QString name, version;
+    const auto lines = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const auto parts = line.split('=', Qt::KeepEmptyParts);
+        if (parts.size() != 2) continue;
+        const QString value = parts[1].trimmed().remove('"');
+        if (parts[0] == "NAME") name = value;
+        else if (parts[0] == "VERSION_ID") version = value;
+    }
+    return name.isEmpty() ? QStringLiteral("mc263")
+                          : name + (version.isEmpty() ? QString() : " " + version);
+}
+
+static QWidget* makeLogPanel(const QString& title, QPlainTextEdit* log, QWidget* parent) {
+    auto* panel = new QWidget(parent);
+    auto* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+    auto* head = new QLabel("<span style='color:#e5484d'>●</span> "
+                            "<span style='color:#f5a524'>●</span> "
+                            "<span style='color:#30a46c'>●</span>&nbsp;&nbsp;" + title, panel);
+    head->setObjectName("muted");
+    head->setTextFormat(Qt::RichText);
+    layout->addWidget(head);
+    layout->addWidget(log, 1);
+    return panel;
 }
 
 // 卡片标题用普通 QLabel 放进布局，不依赖 QGroupBox::title（不同 Qt 风格定位会跑偏）
@@ -649,6 +687,8 @@ public:
         javas_ = list;
         javaTable_->setRowCount(0);
         javaCombo_->clear();
+        launchJavaCombo_->clear();
+        launchJavaCombo_->addItem("自动选择 Java", QString());
         for (const auto& j : javas_) {
             int row = javaTable_->rowCount();
             javaTable_->insertRow(row);
@@ -656,12 +696,19 @@ public:
             javaTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(j.version)));
             javaTable_->setItem(row, 2, new QTableWidgetItem(QString::fromStdString(j.source)));
             javaTable_->setItem(row, 3, new QTableWidgetItem(j.valid ? "可用" : "不可用"));
-            if (j.valid) javaCombo_->addItem(QString::fromStdString(j.path.string()));
+            const QString path = QString::fromStdString(j.path.string());
+            if (j.valid) {
+                javaCombo_->addItem(path);
+                launchJavaCombo_->addItem(QString::fromStdString(j.version) + " · " + path, path);
+            }
         }
         javaTable_->resizeColumnsToContents();
         if (!cfg_.javaPath.empty()) {
-            int i = javaCombo_->findText(QString::fromStdString(cfg_.javaPath));
+            const QString selected = QString::fromStdString(cfg_.javaPath);
+            int i = javaCombo_->findText(selected);
             if (i >= 0) javaCombo_->setCurrentIndex(i);
+            i = launchJavaCombo_->findData(selected);
+            launchJavaCombo_->setCurrentIndex(i >= 0 ? i : 0);
         }
         javaState_->setText("找到 " + QString::number(javas_.size()) + " 个 Java（后台线程扫描）");
         // 闸门判定：任意一个满足该版本要求的 Java 就放行；否则记住最高的旧版本用于提示
@@ -714,11 +761,13 @@ public:
         if (!err.isEmpty()) { downloadLog_->appendPlainText("在线版本获取失败: " + err); return; }
         QString cur = downloadVersion_->currentText();
         downloadVersion_->clear();
+        downloadVersionList_->clear();
         int shown = 0;
         for (const auto& v : versions) {
             const QString id = QString::fromStdString(v);
             if (!keepDownloadVersion(id)) continue;
             downloadVersion_->addItem(id);
+            downloadVersionList_->addItem(id);
             ++shown;
         }
         if (!cur.isEmpty()) downloadVersion_->setCurrentText(cur);
@@ -777,8 +826,9 @@ private:
             setAttribute(Qt::WA_TranslucentBackground, true);
             setAttribute(Qt::WA_NoSystemBackground, true);
         }
-        setWindowTitle("mc263 · Minecraft 26.3 启动器");
-        resize(980, 680);
+        setWindowTitle("mc263");
+        resize(1120, 740);
+        setMinimumSize(980, 640);
         auto* central = new QWidget(this);
         auto* v = new QVBoxLayout(central);
         v->setContentsMargins(10, 8, 10, 0);
@@ -815,7 +865,20 @@ private:
         addPage(pageDirs());
         addPage(pageResources());
         addPage(pageSettings());
-        v->addWidget(nav_, 0, Qt::AlignHCenter);
+        auto* topBar = new QHBoxLayout();
+        auto* brand = new QLabel(distroName(), central);
+        QFont brandFont = brand->font();
+        brandFont.setPointSize(13);
+        brandFont.setBold(true);
+        brand->setFont(brandFont);
+        auto* badge = new QLabel("26.3   C++ · Qt 6", central);
+        badge->setObjectName("versionBadge");
+        topBar->addWidget(brand);
+        topBar->addSpacing(24);
+        topBar->addWidget(nav_);
+        topBar->addStretch(1);
+        topBar->addWidget(badge);
+        v->addLayout(topBar);
         v->addWidget(stack_, 1);
         mainPage_ = central;
 
@@ -827,7 +890,9 @@ private:
         setCentralWidget(rootStack_);
         rootStack_->setCurrentWidget(gatePage_);
         connect(nav_, &QTabBar::currentChanged, this, &LauncherWindow::switchPage);
-        nav_->setCurrentIndex(0);
+        bool pageOk = false;
+        const int initialPage = qEnvironmentVariable("MC263_PAGE").toInt(&pageOk);
+        nav_->setCurrentIndex(pageOk && initialPage >= 0 && initialPage < nav_->count() ? initialPage : 0);
     }
 
     // Java 闸门页：启动时先遮住主界面，扫描结果出来再决定放行还是留在这里
@@ -1013,14 +1078,29 @@ private:
 
     QWidget* pageLaunch() {
         auto* w = new QWidget(this);
-        auto* v = new QVBoxLayout(w);
-        addPageHeader(v, "启动游戏");
-        auto* box = new QGroupBox("原版启动", w);
+        auto* pageLayout = new QVBoxLayout(w);
+        addPageHeader(pageLayout, "启动游戏");
+        auto* columns = new QHBoxLayout();
+        columns->setSpacing(16);
+        auto* left = new QWidget(w);
+        auto* v = new QVBoxLayout(left);
+        v->setContentsMargins(0, 0, 0, 0);
+        auto* box = new QGroupBox("启动设置", left);
         auto* form = new QFormLayout(box);
-        setCardTitle(box, form, "原版启动");
-        launchVersion_ = new QComboBox(w); launchVersion_->setEditable(true);
-        usernameEdit_ = new QLineEdit(w);
+        setCardTitle(box, form, "启动设置");
+        launchVersion_ = new QComboBox(left);
+        launchVersion_->setEditable(true);
+        launchJavaCombo_ = new QComboBox(left);
+        launchJavaCombo_->addItem("自动选择 Java", QString());
+        usernameEdit_ = new QLineEdit(left);
+        usernameEdit_->setPlaceholderText("Player");
+        launchDisplay_ = new QComboBox(left);
+        launchDisplay_->addItem("自动（让游戏自己选）", "auto");
+        launchDisplay_->addItem("Wayland 原生", "wayland");
+        launchDisplay_->addItem("XWayland（X11）", "x11");
         form->addRow("游戏版本", launchVersion_);
+        form->addRow("Java", launchJavaCombo_);
+        form->addRow("显示方式", launchDisplay_);
         form->addRow("玩家名", usernameEdit_);
         v->addWidget(box);
 
@@ -1100,27 +1180,61 @@ private:
         memTimer->start(2000);
         refreshMemory();
 
-        auto* row = new QHBoxLayout();
-        launchBtn_ = new QPushButton("启动游戏", w);
-        launchBtn_->setObjectName("primary");
-        auto* refreshBtn = new QPushButton("刷新本地版本", w);
-        auto* openDirBtn = new QPushButton("打开游戏目录", w);
-        auto* noteBtn = new QPushButton("日志", w);
-        noteBtn->setToolTip("日志写在 <游戏目录>/note/，最多保留 10 个");
-        auto* clearLogBtn = new QPushButton("清空日志", w);
-        clearLogBtn->setToolTip("只清空当前窗口输出，不删除 note/ 里的日志文件");
-        row->addWidget(launchBtn_); row->addWidget(refreshBtn); row->addWidget(openDirBtn);
-        row->addWidget(noteBtn); row->addWidget(clearLogBtn); row->addStretch(1);
-        v->addLayout(row);
-        launchState_ = new QLabel("就绪", w);
-        v->addWidget(launchState_);
-        launchLog_ = new QPlainTextEdit(w); launchLog_->setReadOnly(true);
-        // 给启动输出足够空间，同时别把下面的内存卡片完全挤出视口
-        launchLog_->setMinimumHeight(180);
-        launchLog_->setMaximumHeight(240);
-        v->addWidget(launchLog_, 1);
         v->addWidget(mbox);
+        v->addStretch(1);
+        auto* row = new QHBoxLayout();
+        launchBtn_ = new QPushButton("启动游戏", left);
+        launchBtn_->setObjectName("primary");
+        launchBtn_->setMinimumWidth(160);
+        stopGameBtn_ = new QPushButton("结束游戏", left);
+        stopGameBtn_->setObjectName("danger");
+        stopGameBtn_->setEnabled(false);
+        launchState_ = new QLabel("就绪", left);
+        launchState_->setObjectName("muted");
+        row->addWidget(launchBtn_);
+        row->addWidget(stopGameBtn_);
+        row->addWidget(launchState_);
+        row->addStretch(1);
+        v->addLayout(row);
+        auto* tools = new QHBoxLayout();
+        auto* refreshBtn = new QPushButton("刷新版本", left);
+        auto* openDirBtn = new QPushButton("游戏目录", left);
+        auto* noteBtn = new QPushButton("日志目录", left);
+        auto* clearLogBtn = new QPushButton("清空日志", left);
+        noteBtn->setToolTip("日志写在 <游戏目录>/note/，最多保留 10 个");
+        clearLogBtn->setToolTip("只清空当前窗口输出，不删除 note/ 里的日志文件");
+        for (auto* button : {refreshBtn, openDirBtn, noteBtn, clearLogBtn}) tools->addWidget(button);
+        tools->addStretch(1);
+        v->addLayout(tools);
+
+        auto* right = new QWidget(w);
+        auto* rightLayout = new QVBoxLayout(right);
+        rightLayout->setContentsMargins(0, 0, 0, 0);
+        launchLog_ = new QPlainTextEdit(right);
+        launchLog_->setReadOnly(true);
+        launchLog_->setMaximumBlockCount(600);
+        launchLog_->setPlaceholderText("还没有日志\n点「启动游戏」后，游戏输出会实时打在这里");
+        rightLayout->addWidget(makeLogPanel("日志 · mc263", launchLog_, right), 1);
+        columns->addWidget(left, 1);
+        columns->addWidget(right, 1);
+        pageLayout->addLayout(columns, 1);
         connect(launchBtn_, &QPushButton::clicked, this, &LauncherWindow::startLaunch);
+        connect(stopGameBtn_, &QPushButton::clicked, this, [this] {
+            if (launchProc_ && launchProc_->state() != QProcess::NotRunning) {
+                launchProc_->kill();
+                launchState_->setText("正在结束游戏…");
+            }
+        });
+        connect(launchJavaCombo_, &QComboBox::currentIndexChanged, this, [this](int) {
+            if (loadingConfig_) return;
+            cfg_.javaPath = launchJavaCombo_->currentData().toString().toStdString();
+            scheduleAutoSave();
+        });
+        connect(launchDisplay_, &QComboBox::currentIndexChanged, this, [this](int) {
+            if (loadingConfig_) return;
+            cfg_.gameDisplay = launchDisplay_->currentData().toString().toStdString();
+            scheduleAutoSave();
+        });
         connect(refreshBtn, &QPushButton::clicked, this, &LauncherWindow::refreshLocalVersions);
         connect(clearLogBtn, &QPushButton::clicked, this, [this] {
             if (launchLog_) launchLog_->clear();
@@ -1137,9 +1251,23 @@ private:
 
     QWidget* pageDownload() {
         auto* w = new QWidget(this);
-        auto* v = new QVBoxLayout(w);
-        addPageHeader(v, "下载游戏");
-        auto* box = new QGroupBox("下载来源", w);
+        auto* pageLayout = new QVBoxLayout(w);
+        addPageHeader(pageLayout, "下载游戏");
+        auto* columns = new QHBoxLayout();
+        columns->setSpacing(16);
+        auto* versionsBox = new QGroupBox("游戏版本", w);
+        auto* versionsLayout = new QVBoxLayout(versionsBox);
+        setCardTitle(versionsBox, versionsLayout, "游戏版本");
+        downloadVersionList_ = new QListWidget(versionsBox);
+        downloadVersionList_->setObjectName("verList");
+        downloadVersionList_->addItem("26.3");
+        downloadVersionList_->setCurrentRow(0);
+        versionsLayout->addWidget(downloadVersionList_, 1);
+        columns->addWidget(versionsBox, 1);
+        auto* right = new QWidget(w);
+        auto* v = new QVBoxLayout(right);
+        v->setContentsMargins(0, 0, 0, 0);
+        auto* box = new QGroupBox("下载来源", right);
         auto* form = new QFormLayout(box);
         setCardTitle(box, form, "下载来源");
         downloadVersion_ = new QComboBox(w); downloadVersion_->setEditable(true);
@@ -1226,8 +1354,18 @@ private:
         downloadBar_ = new QProgressBar(w);
         downloadLabel_ = new QLabel("等待下载", w);
         v->addWidget(downloadBar_); v->addWidget(downloadLabel_);
-        downloadLog_ = new QPlainTextEdit(w); downloadLog_->setReadOnly(true);
-        v->addWidget(downloadLog_, 1);
+        downloadLog_ = new QPlainTextEdit(right);
+        downloadLog_->setReadOnly(true);
+        downloadLog_->setMaximumBlockCount(600);
+        v->addWidget(makeLogPanel("下载日志", downloadLog_, right), 1);
+        columns->addWidget(right, 2);
+        pageLayout->addLayout(columns, 1);
+        connect(downloadVersionList_, &QListWidget::currentTextChanged, this,
+                [this](const QString& version) { downloadVersion_->setCurrentText(version); });
+        connect(downloadVersion_, &QComboBox::currentTextChanged, this, [this](const QString& version) {
+            const auto hits = downloadVersionList_->findItems(version, Qt::MatchExactly);
+            if (!hits.isEmpty()) downloadVersionList_->setCurrentItem(hits.first());
+        });
         connect(downloadBtn_, &QPushButton::clicked, this, &LauncherWindow::startDownload);
         connect(cancelBtn_, &QPushButton::clicked, this, [this] {
             downloadStop_.request_stop();   // 取消信号直接进 std::stop_token
@@ -1247,8 +1385,6 @@ private:
         auto* v = new QVBoxLayout(w);
         addPageHeader(v, "资源下载",
                       "从 Modrinth 搜索 Mod / 资源包 / 光影，按游戏版本过滤，装进当前版本目录");
-        const int firstCardIndex = v->count();
-
         auto* sbox = new QGroupBox("搜索", w);
         auto* form = new QFormLayout(sbox);
         setCardTitle(sbox, form, "搜索");
@@ -1293,20 +1429,26 @@ private:
         modSort_->addItem("关注数", "follows");
         modSort_->addItem("最新发布", "newest");
         modSort_->addItem("最近更新", "updated");
-        form->addRow("下载类型", modContentType_);
-        form->addRow("关键词", modQuery_);
-        form->addRow("游戏版本", modVersionCombo_);
-        form->addRow("排序", modSort_);
-
         modSearchBtn_ = new QPushButton("搜索", sbox);
         modSearchBtn_->setObjectName("primary");
-        auto* srow = new QHBoxLayout();
-        srow->addWidget(modSearchBtn_);
-        srow->addStretch(1);
-        form->addRow(QString(), srow);
+        auto* searchRow = new QHBoxLayout();
+        searchRow->addWidget(modContentType_);
+        searchRow->addWidget(modQuery_, 1);
+        searchRow->addWidget(modVersionCombo_);
+        searchRow->addWidget(modSort_);
+        searchRow->addWidget(modSearchBtn_);
+        form->addRow(searchRow);
         v->addWidget(sbox);
+        auto* columns = new QHBoxLayout();
+        columns->setSpacing(16);
+        auto* results = new QWidget(w);
+        auto* resultsLayout = new QVBoxLayout(results);
+        resultsLayout->setContentsMargins(0, 0, 0, 0);
+        auto* details = new QWidget(w);
+        auto* detailsLayout = new QVBoxLayout(details);
+        detailsLayout->setContentsMargins(0, 0, 0, 0);
 
-        auto* lbox = new QGroupBox("加载器", w);
+        auto* lbox = new QGroupBox("加载器", details);
         auto* lform = new QFormLayout(lbox);
         setCardTitle(lbox, lform, "加载器（Fabric / Quilt）");
         loaderCombo_ = new QComboBox(lbox);
@@ -1339,7 +1481,7 @@ private:
         lform->addRow(QString(), loaderState_);
         lform->addRow(QString(), loaderNote);
         modLoaderBox_ = lbox;
-        v->insertWidget(firstCardIndex, lbox);
+        detailsLayout->addWidget(lbox);
         updateLoaderCardVisibility();
         connect(modContentType_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { applyModContentType(); });
@@ -1347,15 +1489,15 @@ private:
                 [this](int) { updateLoaderCardVisibility(); });
 
 
-        modTable_ = makeTable(w, {"Mod", "作者", "下载量", "说明"});
+        modTable_ = makeTable(results, {"Mod", "作者", "下载量", "说明"});
         modTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         modTable_->horizontalHeader()->resizeSection(0, 230);
         modTable_->horizontalHeader()->resizeSection(1, 130);
         modTable_->horizontalHeader()->resizeSection(2, 90);
         modTable_->setAlternatingRowColors(true);
-        v->addWidget(modTable_, 2);
+        resultsLayout->addWidget(modTable_, 1);
 
-        modInstallBtn_ = new QPushButton("安装选中 Mod", w);
+        modInstallBtn_ = new QPushButton("安装选中 Mod", results);
         modInstallBtn_->setObjectName("primary");
         auto* openMods = new QPushButton("打开 mods 目录", w);
         modOpenDirBtn_ = openMods;
@@ -1363,15 +1505,18 @@ private:
         brow->addWidget(modInstallBtn_);
         brow->addWidget(openMods);
         brow->addStretch(1);
-        v->addLayout(brow);
+        resultsLayout->addLayout(brow);
 
-        modState_ = new QLabel("输入关键词后点搜索", w);
+        modState_ = new QLabel("输入关键词后点搜索", results);
         modState_->setObjectName("muted");
-        v->addWidget(modState_);
-        modLog_ = new QPlainTextEdit(w);
+        resultsLayout->addWidget(modState_);
+        modLog_ = new QPlainTextEdit(details);
         modLog_->setReadOnly(true);
-        modLog_->setMaximumBlockCount(500);
-        v->addWidget(modLog_, 1);
+        modLog_->setMaximumBlockCount(600);
+        detailsLayout->addWidget(makeLogPanel("Modrinth", modLog_, details), 1);
+        columns->addWidget(results, 3);
+        columns->addWidget(details, 2);
+        v->addLayout(columns, 1);
         applyModContentType();
 
         connect(modSearchBtn_, &QPushButton::clicked, this, &LauncherWindow::startModSearch);
@@ -2402,6 +2547,14 @@ private:
         lrow->addWidget(openDirBtn);
         lrow->addStretch(1);
         lv->addLayout(lrow);
+        auto* versionActions = new QHBoxLayout();
+        auto* verifyVersionBtn = new QPushButton("校验补全", left);
+        auto* deleteVersionBtn = new QPushButton("移到回收站", left);
+        deleteVersionBtn->setObjectName("danger");
+        versionActions->addWidget(verifyVersionBtn);
+        versionActions->addWidget(deleteVersionBtn);
+        versionActions->addStretch(1);
+        lv->addLayout(versionActions);
         row->addWidget(left);
 
         auto* right = new QWidget(w);
@@ -2472,6 +2625,7 @@ private:
         rv->addWidget(vjbox, 2);
 
         auto* cbox = new QGroupBox("兼容性查验", right);
+        compatBox_ = cbox;
         auto* cv = new QVBoxLayout(cbox);
         setCardTitle(cbox, cv, "兼容性查验");
         compatTable_ = makeTable(right, {"检查项", "状态", "说明"});
@@ -2529,6 +2683,37 @@ private:
             if (!it) return;
             openDirectory(layout_.versionDir(it->text().toStdString()));
         });
+        connect(verifyVersionBtn, &QPushButton::clicked, this, [this] {
+            const auto* item = verList_->currentItem();
+            if (!item || downloadRunning_) return;
+            const std::string version = core::baseGameVersion(item->text().toStdString());
+            core::Config job = cfg_;
+            job.version = version;
+            job.components = {"jar", "libraries", "assets"};
+            core::DownloadOptions options;
+            options.mode = core::DownloadMode::Verify;
+            startDownloadJob(job, options, true);
+            nav_->setCurrentIndex(1);
+        });
+        connect(deleteVersionBtn, &QPushButton::clicked, this, [this] {
+            const auto* item = verList_->currentItem();
+            if (!item) return;
+            const QString id = item->text();
+            if (QMessageBox::question(this, "移到回收站",
+                                      QString("将版本 %1 移到回收站？可在资源页恢复。").arg(id),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes)
+                return;
+            const auto result = core::moveToTrash(layout_.versionDir(id.toStdString()),
+                                                  core::trashRoot(layout_));
+            if (!result) {
+                QMessageBox::warning(this, "删除失败", QString::fromStdString(result.error()));
+                return;
+            }
+            refreshLocalVersions();
+            refreshModVersionChoices();
+            statusBar()->showMessage(id + " 已移到回收站", 5000);
+        });
         connect(rescan, &QPushButton::clicked, this, &LauncherWindow::refreshJava);
         connect(manual, &QPushButton::clicked, this, [this] {
             QString p = QFileDialog::getOpenFileName(this, "选择 java 可执行文件", "/usr/bin");
@@ -2537,6 +2722,8 @@ private:
         connect(useBtn, &QPushButton::clicked, this, [this] {
             if (!javaCombo_->currentText().isEmpty()) {
                 cfg_.javaPath = javaCombo_->currentText().toStdString();
+                const int i = launchJavaCombo_->findData(javaCombo_->currentText());
+                if (i >= 0) launchJavaCombo_->setCurrentIndex(i);
                 javaState_->setText("已选择 " + javaCombo_->currentText());
             }
         });
@@ -2645,6 +2832,18 @@ private:
         drow->addWidget(gameDirEdit_, 1);
         drow->addWidget(browseBtn_);
         bv->addLayout(drow);
+        std::error_code spaceError;
+        const auto space = std::filesystem::space(layout_.gameDir, spaceError);
+        auto* dirInfo = new QLabel(
+            QString("数据根 %1 · 配置 %2 · 可用磁盘 %3")
+                .arg(QString::fromStdString(dataRoot_.string()),
+                     QString::fromStdString(layout_.configFile.string()),
+                     spaceError ? QStringLiteral("未知")
+                                : QString::fromStdString(mc263::fsx::humanSize(space.available))),
+            box);
+        dirInfo->setObjectName("muted");
+        dirInfo->setWordWrap(true);
+        bv->addWidget(dirInfo);
 
         dirsTable_ = makeTable(box, {"目录", "版本数", "mods", "当前"});
         dirsTable_->horizontalHeader()->setStretchLastSection(false);
@@ -2656,9 +2855,11 @@ private:
         auto* useBtn = new QPushButton("使用所选目录", box);
         useBtn->setObjectName("primary");
         auto* openBtn = new QPushButton("打开目录", box);
+        auto* openVersionsBtn = new QPushButton("打开版本目录", box);
         auto* rescan = new QPushButton("重新扫描", box);
         row->addWidget(useBtn);
         row->addWidget(openBtn);
+        row->addWidget(openVersionsBtn);
         row->addWidget(rescan);
         row->addStretch(1);
         bv->addLayout(row);
@@ -2682,6 +2883,9 @@ private:
         connect(openBtn, &QPushButton::clicked, this, [this] {
             openDirectory(layout_.gameDir);
         });
+        connect(openVersionsBtn, &QPushButton::clicked, this, [this] {
+            openDirectory(layout_.versionsDir);
+        });
         refreshGameDirs();
         return w;
     }
@@ -2692,7 +2896,8 @@ private:
         const int idx = resTabs_ ? resTabs_->currentIndex() : 0;
         if (idx == 1) return base / "resourcepacks";
         if (idx == 2) return base / "shaderpacks";
-        if (idx == 3) return core::trashRoot(layout_);   // 回收站是全局的，不按版本分
+        if (idx == 3) return base / "mods";
+        if (idx == 4) return core::trashRoot(layout_);   // 回收站是全局的，不按版本分
         return base / "saves";
     }
 
@@ -2735,6 +2940,7 @@ private:
         fillResTable(savesTable_, base / "saves", true);
         fillResTable(packsTable_, base / "resourcepacks", false);
         fillResTable(shadersTable_, base / "shaderpacks", false);
+        fillResTable(modsTable_, base / "mods", false);
         fillTrashTable(trashTable_);
         if (resState_) {
             const auto trashItems = core::listTrash(core::trashRoot(layout_));
@@ -2743,7 +2949,8 @@ private:
                                .arg(QString::fromStdString(base.string()))
                                .arg(savesTable_ ? savesTable_->rowCount() : 0)
                                .arg(packsTable_ ? packsTable_->rowCount() : 0)
-                               .arg(shadersTable_ ? shadersTable_->rowCount() : 0);
+                               .arg(shadersTable_ ? shadersTable_->rowCount() : 0)
+                + QString(" / Mod %1").arg(modsTable_ ? modsTable_->rowCount() : 0);
             if (!trashItems.empty())
                 line += QString("；回收站 %1 项（%2）")
                             .arg(trashItems.size())
@@ -2757,7 +2964,8 @@ private:
         const int idx = resTabs_->currentIndex();
         if (idx == 1) return packsTable_;
         if (idx == 2) return shadersTable_;
-        if (idx == 3) return trashTable_;
+        if (idx == 3) return modsTable_;
+        if (idx == 4) return trashTable_;
         return savesTable_;
     }
 
@@ -2765,17 +2973,19 @@ private:
         auto* w = new QWidget(this);
         auto* v = new QVBoxLayout(w);
         addPageHeader(v, "资源",
-                      "世界 / 资源包 / 光影都在当前版本目录下：可导入、启用禁用、删除；"
+                      "存档 / 资源包 / 光影 / Mod 都在当前版本目录下：可导入、启用禁用、删除；"
                       "下载资源包与光影请到「资源下载」页");
 
         resTabs_ = new QTabWidget(w);
         savesTable_ = makeTable(w, {"世界名", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
         packsTable_ = makeTable(w, {"资源包", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
         shadersTable_ = makeTable(w, {"光影包", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
+        modsTable_ = makeTable(w, {"Mod", "状态", "大小"}, QAbstractItemView::ExtendedSelection);
         trashTable_ = makeTable(w, {"名称", "删除时间", "大小"}, QAbstractItemView::ExtendedSelection);
-        resTabs_->addTab(savesTable_, "世界");
+        resTabs_->addTab(savesTable_, "存档");
         resTabs_->addTab(packsTable_, "资源包");
         resTabs_->addTab(shadersTable_, "光影");
+        resTabs_->addTab(modsTable_, "Mod");
         resTabs_->addTab(trashTable_, "回收站");
 
         v->addWidget(resTabs_, 1);
@@ -2809,7 +3019,7 @@ private:
         connect(resTabs_, &QTabWidget::currentChanged, this, [this](int) { refreshResources(); });
         connect(toggle, &QPushButton::clicked, this, [this] {
             if (resTabs_->currentIndex() == 0) { resState_->setText("世界不能禁用，只能删除或换目录"); return; }
-            if (resTabs_->currentIndex() == 3) { resState_->setText("回收站里的条目不能启用 / 禁用，先恢复再操作"); return; }
+            if (resTabs_->currentIndex() == 4) { resState_->setText("回收站里的条目不能启用 / 禁用，先恢复再操作"); return; }
             auto* t = currentResTable();
             if (!t || !t->selectionModel()) return;
             const auto rows = t->selectionModel()->selectedRows();
@@ -2832,7 +3042,7 @@ private:
             if (!t || !t->selectionModel()) return;
             const auto rows = t->selectionModel()->selectedRows();
             if (rows.isEmpty()) { resState_->setText("先在列表里选一个"); return; }
-            const bool inTrash = resTabs_->currentIndex() == 3;
+            const bool inTrash = resTabs_->currentIndex() == 4;
             const QString ask =
                 inTrash ? QString("彻底删除选中的 %1 项？回收站里删掉就找不回来了").arg(rows.size())
                         : QString("删除选中的 %1 项？会移到回收站，可在「回收站」标签里恢复").arg(rows.size());
@@ -2864,7 +3074,7 @@ private:
                                        : QString("已移到回收站 %1 项（「回收站」标签可恢复）").arg(done));
         });
         connect(restoreBtn, &QPushButton::clicked, this, [this] {
-            if (resTabs_->currentIndex() != 3) {
+            if (resTabs_->currentIndex() != 4) {
                 resState_->setText("「恢复」只对回收站里的条目有效");
                 return;
             }
@@ -2909,7 +3119,7 @@ private:
                                    .arg(QString::fromStdString(mc263::fsx::humanSize(freed))));
         });
         connect(importBtn, &QPushButton::clicked, this, [this] {
-            if (resTabs_->currentIndex() == 3) {
+            if (resTabs_->currentIndex() == 4) {
                 resState_->setText("回收站里不能导入，先切回世界 / 资源包 / 光影");
                 return;
             }
@@ -2926,7 +3136,10 @@ private:
                 resState_->setText(ec ? "导入失败：" + QString::fromStdString(ec.message())
                                       : "已导入世界 " + QString::fromStdString(dest.filename().string()));
             } else {
-                const QString file = QFileDialog::getOpenFileName(this, "选择 zip", QString(), "资源包/光影 (*.zip)");
+                const bool mods = resTabs_->currentIndex() == 3;
+                const QString file = QFileDialog::getOpenFileName(
+                    this, mods ? "选择 Mod" : "选择 zip", QString(),
+                    mods ? "Mod (*.jar)" : "资源包/光影 (*.zip)");
                 if (file.isEmpty()) return;
                 const auto dest = target / std::filesystem::path(file.toStdString()).filename();
                 std::filesystem::copy_file(file.toStdString(), dest,
@@ -2946,9 +3159,14 @@ private:
 
     QWidget* pageSettings() {
         auto* w = new QWidget(this);
-        auto* v = new QVBoxLayout(w);
-        addPageHeader(v, "支持", "外观与关于 / 许可信息");
-        auto* abox = new QGroupBox("外观", w);
+        auto* pageLayout = new QVBoxLayout(w);
+        addPageHeader(pageLayout, "支持", "外观 / 兼容性检查 / 关于与许可信息");
+        auto* columns = new QHBoxLayout();
+        columns->setSpacing(16);
+        auto* left = new QWidget(w);
+        auto* v = new QVBoxLayout(left);
+        v->setContentsMargins(0, 0, 0, 0);
+        auto* abox = new QGroupBox("外观", left);
         auto* aform = new QFormLayout(abox);
         setCardTitle(abox, aform, "外观");
         themeCombo_ = new QComboBox(w);
@@ -2964,6 +3182,15 @@ private:
         v->addWidget(abox);
         v->addWidget(aboutSection());
         v->addStretch(1);
+        columns->addWidget(left, 1);
+        if (compatBox_) {
+            auto* right = new QWidget(w);
+            auto* rightLayout = new QVBoxLayout(right);
+            rightLayout->setContentsMargins(0, 0, 0, 0);
+            rightLayout->addWidget(compatBox_, 1);
+            columns->addWidget(right, 1);
+        }
+        pageLayout->addLayout(columns, 1);
         return w;
     }
 
@@ -3440,6 +3667,8 @@ private:
         int mi = mirrorCombo_->findData(QString::fromStdString(cfg_.mirror));
         if (mi >= 0) mirrorCombo_->setCurrentIndex(mi);
         jobsSpin_->setValue(cfg_.jobs);
+        const int displayIndex = launchDisplay_->findData(QString::fromStdString(cfg_.gameDisplay));
+        launchDisplay_->setCurrentIndex(displayIndex >= 0 ? displayIndex : 0);
         for (auto* cb : compChecks_)
             cb->setChecked(std::find(cfg_.components.begin(), cfg_.components.end(),
                                     cb->property("comp").toString().toStdString()) != cfg_.components.end());
@@ -3481,6 +3710,8 @@ private:
         cfg_.username = usernameEdit_->text().toStdString();
         cfg_.mirror = mirrorCombo_->currentData().toString().toStdString();
         cfg_.jobs = jobsSpin_->value();
+        cfg_.javaPath = launchJavaCombo_->currentData().toString().toStdString();
+        cfg_.gameDisplay = launchDisplay_->currentData().toString().toStdString();
         cfg_.arch = core::detectArch();  // 架构不再让用户选，按本机自动判断
         cfg_.autoMemory = memAuto_->isChecked();
         cfg_.memoryMb = memSpin_->value();
@@ -3964,8 +4195,16 @@ private:
             launchLog_->appendPlainText(QString::fromUtf8(chunk).trimmed());
             if (launchLogFile_.isOpen()) { launchLogFile_.write(chunk); launchLogFile_.flush(); }
         });
+        connect(launchProc_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            stopGameBtn_->setEnabled(false);
+            launchState_->setText("启动失败");
+            launchLog_->appendPlainText("启动失败：" + launchProc_->errorString());
+        });
         connect(launchProc_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+            stopGameBtn_->setEnabled(false);
             launchState_->setText("game exited (" + QString::number(code) + ")");
+            statusBar()->showMessage(QString("游戏已退出（%1）").arg(code), 5000);
             if (launchLogFile_.isOpen()) launchLogFile_.close();
             const int removed = core::pruneLogs(layout_.gameDir / "note", 10);
             if (removed > 0)
@@ -3984,6 +4223,8 @@ private:
             showCrashReport(report);
         });
         launchState_->setText("运行中......");
+        stopGameBtn_->setEnabled(true);
+        statusBar()->showMessage("游戏运行中 · " + QString::fromStdString(core::versionDirName(run)));
         launchProc_->start();
     }
 
@@ -4016,11 +4257,15 @@ private:
     int requiredJava_ = 25;  // 随版本变化：26.x=25、1.20+=21、1.17+=17
     std::string javaOldVersion_;
     QComboBox* launchVersion_ = nullptr;
+    QComboBox* launchJavaCombo_ = nullptr;
+    QComboBox* launchDisplay_ = nullptr;
     QLineEdit* usernameEdit_ = nullptr;
     QPushButton* launchBtn_ = nullptr;
+    QPushButton* stopGameBtn_ = nullptr;
     QLabel* launchState_ = nullptr;
     QPlainTextEdit* launchLog_ = nullptr;
     QComboBox* downloadVersion_ = nullptr;
+    QListWidget* downloadVersionList_ = nullptr;
     QComboBox* mirrorCombo_ = nullptr;
     QSpinBox* jobsSpin_ = nullptr;
     std::vector<QCheckBox*> compChecks_;
@@ -4054,6 +4299,7 @@ private:
     QTableWidget* javaTable_ = nullptr;
     QComboBox* javaCombo_ = nullptr;
     QLabel* javaState_ = nullptr;
+    QGroupBox* compatBox_ = nullptr;
     QTableWidget* compatTable_ = nullptr;
     QLabel* compatState_ = nullptr;
     QCheckBox* netCheck_ = nullptr;
@@ -4091,6 +4337,7 @@ private:
     QTableWidget* savesTable_ = nullptr;
     QTableWidget* packsTable_ = nullptr;
     QTableWidget* shadersTable_ = nullptr;
+    QTableWidget* modsTable_ = nullptr;
     QTableWidget* trashTable_ = nullptr;
     QLabel* resState_ = nullptr;
 
