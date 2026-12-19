@@ -125,21 +125,21 @@ int main(int argc, char** argv) {
     }
 
     const fs::path root = a.mcDir.parent_path().empty() ? fs::path(".") : a.mcDir.parent_path();
-    mc263::core::Layout l = mc263::core::Layout::at(root, a.mcDir.string());
+    mc264::core::Layout l = mc264::core::Layout::at(root, a.mcDir.string());
     if (auto r = l.ensure(); !r) {
         std::cerr << "创建目录失败: " << r.error() << "\n";
         return 2;
     }
-    mc263::core::Config c;
+    mc264::core::Config c;
     c.version = a.version;
     c.mirror = a.mirror;
-    c.arch = mc263::core::detectArch();
+    c.arch = mc264::core::detectArch();
     c.jobs = a.jobs;
     c.components = splitComps(a.components);
 
     const fs::path cache = l.configDir / "cache";
     if (a.latest) {
-        auto id = mc263::core::latestSnapshot(a.mirror, cache);
+        auto id = mc264::core::latestSnapshot(a.mirror, cache);
         if (!id) {
             std::cerr << id.error() << "\n";
             return 2;
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (a.list) {
-        auto versRes = mc263::core::onlineVersions(a.mirror, cache, a.snapshots, 0);
+        auto versRes = mc264::core::onlineVersions(a.mirror, cache, a.snapshots, 0);
         if (!versRes) {
             std::cerr << versRes.error() << "\n";
             return 2;
@@ -174,10 +174,10 @@ int main(int argc, char** argv) {
         });
     }
 
-    mc263::core::DownloadOptions opt;
-    opt.mode = a.verify ? mc263::core::DownloadMode::Verify : mc263::core::DownloadMode::Install;
+    mc264::core::DownloadOptions opt;
+    opt.mode = a.verify ? mc264::core::DownloadMode::Verify : mc264::core::DownloadMode::Install;
     opt.limit = a.limit;
-    auto progress = [](const mc263::core::DownloadProgress& p) {
+    auto progress = [](const mc264::core::DownloadProgress& p) {
         std::cout << "{\"stage\":\"" << escape(p.stage) << "\",\"done\":" << p.done
                   << ",\"total\":" << p.total << ",\"label\":\"" << escape(p.label)
                   << "\",\"ok\":" << (p.ok ? "true" : "false") << ",\"note\":\""
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
         std::cout.flush();
     };
     const auto result =
-        mc263::core::downloadAll(l, c, progress, opt, cancelSrc.get_token());
+        mc264::core::downloadAll(l, c, progress, opt, cancelSrc.get_token());
 
     if (result.cancelled) {
         std::cout << "{\"stage\":\"cancelled\"}\n";

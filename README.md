@@ -23,10 +23,10 @@
 
 
 ```
-mc263-core               ← C++26 核心（下载 / 校验 / 启动参数 / Modrinth，无 GUI 依赖）
-ui/…/mc263.dll           ← C# + Avalonia 12 界面（只负责显示与交互，需要 .NET 11 运行时）
+mc264-core               ← C++26 核心（下载 / 校验 / 启动参数 / Modrinth，无 GUI 依赖）
+ui/…/mc264.dll           ← C# + Avalonia 12 界面（只负责显示与交互，需要 .NET 11 运行时）
 minecraft/               ← 游戏目录（首次运行自动建，可在设置里改）
-.mc263/
+.mc264/
 └── config.json          版本 / 内存 / Java / 镜像 / 组件（改完即存）
 ```
 
@@ -61,11 +61,11 @@ mc26-one/
 │   ├── safe_path.hpp           路径守卫（黑名单 + 沙箱根 + 符号链接逃逸防护）
 │   └── fs_util.hpp             目录 / 文件 / 环境变量小工具
 ├── src/
-│   └── mc263_core.cpp          C++ 核心后端（JSON 行协议：state / install / prepare-launch /
+│   └── mc264_core.cpp          C++ 核心后端（JSON 行协议：state / install / prepare-launch /
 │                               check / dirs / mods …，供 C# 界面调用）
 ├── ui/                         C# + Avalonia 12 界面（纯代码，无 XAML）
-│   ├── mc263.csproj            net11.0 / Avalonia 12.2.1
-│   ├── Core.cs                 调 mc263-core 的客户端（按行读 JSON、取消=杀进程树）
+│   ├── mc264.csproj            net11.0 / Avalonia 12.2.1
+│   ├── Core.cs                 调 mc264-core 的客户端（按行读 JSON、取消=杀进程树）
 │   ├── Store.cs                全局状态（config / 版本 / Java / 资源）
 │   ├── MainWindow.cs           七页壳 + 底栏
 │   ├── LaunchPage.cs           启动游戏（版本 / Java / 内存 / 显示 / 日志 / 崩溃摘要）
@@ -78,17 +78,17 @@ mc26-one/
 ├── packaging/
 │   ├── PKGBUILD                Arch 包模板（主线，源码构建）
 │   ├── build-arch.sh           源码包 → PKGBUILD → makepkg → 校验 → 冒烟
-│   ├── make-source.sh          生成 dist/mc263-<版本>.tar.gz（PKGBUILD 的 source）
+│   ├── make-source.sh          生成 dist/mc264-<版本>.tar.gz（PKGBUILD 的 source）
 │   ├── make-repo-arch.sh       用 repo-add 生成自建 pacman 仓库
-│   ├── mc263.metainfo.xml      AppStream 元数据（GNOME Software / KDE Discover）
-│   ├── mc263.spec              rpm spec（预编译产物；build-rpm.sh 用）
-│   ├── mc263-source.spec       rpm spec（源码构建；COPR / OBS 用）
-│   ├── make-srcrpm.sh          生成 dist/mc263-<ver>-8.src.rpm → copr-cli build
+│   ├── mc264.metainfo.xml      AppStream 元数据（GNOME Software / KDE Discover）
+│   ├── mc264.spec              rpm spec（预编译产物；build-rpm.sh 用）
+│   ├── mc264-source.spec       rpm spec（源码构建；COPR / OBS 用）
+│   ├── make-srcrpm.sh          生成 dist/mc264-<ver>-8.src.rpm → copr-cli build
 │   ├── build-rpm.sh            编核心 + publish 界面 → rpmbuild → dist/*.rpm + SHA256SUMS
 │   │                           （默认依赖 dotnet-runtime-11.0；--self-contained 把运行时打进包）
 │   ├── build-deb.sh            make → 暂存树 → dpkg-deb → dist/deb/*.deb + SHA256SUMS
-│   ├── mc263.desktop           应用菜单项（Exec=mc263）
-│   └── mc263.svg               图标
+│   ├── mc264.desktop           应用菜单项（Exec=mc264）
+│   └── mc264.svg               图标
 └── tests/
     ├── core_test.cpp           196 项核心单测
     ├── downloader_test.cpp     C++ 下载器测试 CLI
@@ -102,7 +102,7 @@ mc26-one/
 ## 2.1 界面与核心的分工
 
 界面（`ui/`，C# + Avalonia）不再直接碰下载和启动逻辑，所有动作都交给核心后端
-`build/mc263-core`：界面起一个子进程、按行读 JSON，长任务（下载）先收 `progress` 事件、
+`build/mc264-core`：界面起一个子进程、按行读 JSON，长任务（下载）先收 `progress` 事件、
 最后一行是结果。这样 `launcher_core.hpp` / `download.hpp` / `modrinth.hpp` 与它们的
 196 项单测原样保留，界面层坏了也不会影响核心正确性。
 
@@ -112,7 +112,7 @@ make run              # 起窗口
 make check            # 196 项核心单测 + 15 项下载器自测（离线）
 make smoke            # 离屏渲染首屏 → build/smoke.png
 make publish          # dotnet publish 到 build/ui/（Release）
-make rpm              # 打 rpm：界面 + 核心 + 解包冒烟（约 8 MB，装完命令是 mc263）
+make rpm              # 打 rpm：界面 + 核心 + 解包冒烟（约 8 MB，装完命令是 mc264）
 ```
 
 rpm 的两种形态：默认**框架依赖**（包内只有界面与核心，`Requires: dotnet-runtime-11.0`，
@@ -120,9 +120,9 @@ Fedora 45 仓库自带，包约 8 MB）；`make rpm RPM_ARGS=--self-contained` �
 （约 100 MB，Fedora 44 这类没有 .NET 11 的系统也能装）。包内布局：
 
 ```
-/usr/bin/mc263                       入口脚本（设 MC263_CORE 再 exec）
-/usr/lib64/mc263/                    界面（dotnet publish 输出）
-/usr/libexec/mc263/mc263-core        C++ 核心
+/usr/bin/mc264                       入口脚本（设 MC264_CORE 再 exec）
+/usr/lib64/mc264/                    界面（dotnet publish 输出）
+/usr/libexec/mc264/mc264-core        C++ 核心
 /usr/share/applications|icons|metainfo|licenses
 ```
 
@@ -134,7 +134,7 @@ dotnet run -- --export 1.png            # 首屏
 dotnet run -- --export 2.png --page 5   # 第 6 页（参数是 0 起的页号）
 ```
 
-`MC263_CORE=<路径>` 可指定核心位置；开发态默认找仓库里的 `build/mc263-core`。
+`MC264_CORE=<路径>` 可指定核心位置；开发态默认找仓库里的 `build/mc264-core`。
 C# 这层只在 `fedora` 与 `Mac-os` 分支上，`main` 不带。
 
 ---
@@ -151,7 +151,7 @@ AGPLv3 在 GPLv3 之外多一条网络条款：修改本项目后若通过网络
 
 界面依赖 Avalonia 12（MIT）与 .NET（MIT），二者都与 AGPL-3.0 兼容；Avalonia 以
 托管程序集形式随 `dotnet publish` 输出分发，不再有 Qt / LGPL 的随附义务。
-`packaging/mc263.spec` 里的 `License` 仍为 `AGPL-3.0-or-later`。
+`packaging/mc264.spec` 里的 `License` 仍为 `AGPL-3.0-or-later`。
 
 本仓库**不包含** Minecraft 游戏文件、Java 运行时或任何 Mojang / Microsoft 版权素材。
 下载器只从 Mojang 官方 CDN 或公共镜像获取公开资源文件，

@@ -38,7 +38,7 @@ venv/
 # ---------- 运行期数据（启动器沙箱） ----------
 _data/
 gamefiles/
-.mc263/
+.mc264/
 runtime-data/
 .cache/
 minecraft/

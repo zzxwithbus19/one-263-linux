@@ -2,11 +2,11 @@ using System.Diagnostics;
 using System.Globalization;
 using Avalonia.Media;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>
-/// 强调色按 C++ 版（mc263_qt.cpp applyPalette）的同一套来源自动识别，不再写死一个绿：
-///   1. MC263_PALETTE 指定的色板文件
+/// 强调色按 C++ 版（mc264_qt.cpp applyPalette）的同一套来源自动识别，不再写死一个绿：
+///   1. MC264_PALETTE 指定的色板文件
 ///   2. Noctalia / nyxuri 的 Material You 色板（~/.cache/…/palette.toml）
 ///   3. 系统强调色：macOS 的 AppleHighlightColor / AppleAccentColor、
 ///      KDE 的 kdeglobals、GNOME 的 gsettings accent-color
@@ -53,7 +53,7 @@ internal static class ThemeProbe
 
     private static IEnumerable<string> Candidates()
     {
-        var forced = Environment.GetEnvironmentVariable("MC263_PALETTE");
+        var forced = Environment.GetEnvironmentVariable("MC264_PALETTE");
         if (!string.IsNullOrWhiteSpace(forced)) yield return forced;
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

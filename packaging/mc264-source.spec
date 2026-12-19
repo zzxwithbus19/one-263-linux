@@ -1,28 +1,28 @@
-# mc263-source.spec -- 从源码构建的 rpm（给 COPR / OBS / 自建仓库用）
+# mc264-source.spec -- 从源码构建的 rpm（给 COPR / OBS / 自建仓库用）
 #
-# 和 packaging/mc263.spec 的区别：
-#   mc263.spec        打包预编译产物（本地快速出包，用户不需要编译环境）
-#   mc263-source.spec 在 mock/chroot 里现编（COPR、OBS、官方构建都用这个）
+# 和 packaging/mc264.spec 的区别：
+#   mc264.spec        打包预编译产物（本地快速出包，用户不需要编译环境）
+#   mc264-source.spec 在 mock/chroot 里现编（COPR、OBS、官方构建都用这个）
 #
 # 产物：C#（Avalonia）界面 + C++26 核心 + 桌面项。
 # 打包：
-#   bash packaging/make-srcrpm.sh          # 生成 dist/mc263-26.3-8.fc45.src.rpm
-#   copr-cli build cxc123/one-263-linux dist/mc263-26.3-8.fc45.src.rpm
+#   bash packaging/make-srcrpm.sh          # 生成 dist/mc264-26.3-8.fc45.src.rpm
+#   copr-cli build cxc123/one-263-linux dist/mc264-26.3-8.fc45.src.rpm
 
-%global mc263_version 26.3
+%global mc264_version 26.3
 %global debug_package %{nil}
 
 # .NET 的 RID 必须和架构对上；别的架构自己加分支
 %ifarch x86_64
-%global mc263_rid linux-x64
+%global mc264_rid linux-x64
 %endif
 %ifarch aarch64
-%global mc263_rid linux-arm64
+%global mc264_rid linux-arm64
 %endif
-%{!?mc263_rid: %error 这个 spec 只写了 x86_64 / aarch64 的 RID，请补 %mc263_rid}
+%{!?mc264_rid: %error 这个 spec 只写了 x86_64 / aarch64 的 RID，请补 %mc264_rid}
 
-Name:           mc263
-Version:        %{mc263_version}
+Name:           mc264
+Version:        %{mc264_version}
 Release:        8%{?dist}
 Summary:        Minecraft 26.3 launcher (C# / Avalonia, Wayland-ready)
 License:        AGPL-3.0-or-later
@@ -65,28 +65,28 @@ Minecraft 26.3 的 Linux 原生启动器：界面用 C# + Avalonia 12 手写（�
 
 %build
 # 核心（C++26）与界面（C#）分开编：核心只用 g++，界面走 dotnet publish
-make %{?_smp_mflags} build/mc263-core
-dotnet publish ui/mc263.csproj -c Release -r %{mc263_rid} --self-contained false \
+make %{?_smp_mflags} build/mc264-core
+dotnet publish ui/mc264.csproj -c Release -r %{mc264_rid} --self-contained false \
     -p:DebugType=None -p:DebugSymbols=false -o publish --nologo -v q
 
 %install
 rm -rf %{buildroot}
-install -d %{buildroot}%{_libdir}/mc263
-cp -a publish/. %{buildroot}%{_libdir}/mc263/
-install -D -m 0755 build/mc263-core %{buildroot}%{_libexecdir}/mc263/mc263-core
+install -d %{buildroot}%{_libdir}/mc264
+cp -a publish/. %{buildroot}%{_libdir}/mc264/
+install -D -m 0755 build/mc264-core %{buildroot}%{_libexecdir}/mc264/mc264-core
 install -d %{buildroot}%{_bindir}
-cat > %{buildroot}%{_bindir}/mc263 <<EOF
+cat > %{buildroot}%{_bindir}/mc264 <<EOF
 #!/bin/sh
-# mc263 启动器入口。界面在 %{_libdir}/mc263，核心在 %{_libexecdir}/mc263；
+# mc264 启动器入口。界面在 %{_libdir}/mc264，核心在 %{_libexecdir}/mc264；
 # 两个路径在打包时写入（按架构 libdir 可能是 /usr/lib 或 /usr/lib64），别再手改。
-MC263_CORE="\${MC263_CORE:-%{_libexecdir}/mc263/mc263-core}"
-export MC263_CORE
-exec %{_libdir}/mc263/mc263 "\$@"
+MC264_CORE="\${MC264_CORE:-%{_libexecdir}/mc264/mc264-core}"
+export MC264_CORE
+exec %{_libdir}/mc264/mc264 "\$@"
 EOF
-chmod 0755 %{buildroot}%{_bindir}/mc263
-install -D -m 0644 packaging/mc263.desktop      %{buildroot}%{_datadir}/applications/mc263.desktop
-install -D -m 0644 packaging/mc263.svg          %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/mc263.svg
-install -D -m 0644 packaging/mc263.metainfo.xml %{buildroot}%{_datadir}/metainfo/mc263.metainfo.xml
+chmod 0755 %{buildroot}%{_bindir}/mc264
+install -D -m 0644 packaging/mc264.desktop      %{buildroot}%{_datadir}/applications/mc264.desktop
+install -D -m 0644 packaging/mc264.svg          %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/mc264.svg
+install -D -m 0644 packaging/mc264.metainfo.xml %{buildroot}%{_datadir}/metainfo/mc264.metainfo.xml
 install -D -m 0644 LICENSE                      %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
 
 %check
@@ -94,24 +94,24 @@ install -D -m 0644 LICENSE                      %{buildroot}%{_datadir}/licenses
 make check
 
 %files
-%{_bindir}/mc263
-%{_libdir}/mc263/
-%{_libexecdir}/mc263/
-%{_datadir}/applications/mc263.desktop
-%{_datadir}/icons/hicolor/scalable/apps/mc263.svg
-%{_datadir}/metainfo/mc263.metainfo.xml
+%{_bindir}/mc264
+%{_libdir}/mc264/
+%{_libexecdir}/mc264/
+%{_datadir}/applications/mc264.desktop
+%{_datadir}/icons/hicolor/scalable/apps/mc264.svg
+%{_datadir}/metainfo/mc264.metainfo.xml
 %license %{_datadir}/licenses/%{name}/LICENSE
 
 %changelog
-* Fri Dec 04 2026 mc263 <mc263@users.noreply.github.com> - %{mc263_version}-8
+* Fri Dec 04 2026 mc264 <mc264@users.noreply.github.com> - %{mc264_version}-8
 - 界面换成 C# + Avalonia 12，下载 / 启动由 C++26 核心经 JSON 行协议提供
-- 包内新增 /usr/libexec/mc263/mc263-core 与 dotnet-runtime-11.0 依赖
+- 包内新增 /usr/libexec/mc264/mc264-core 与 dotnet-runtime-11.0 依赖
 
-* Tue Nov 17 2026 mc263 <mc263@users.noreply.github.com> - %{mc263_version}-7
+* Tue Nov 17 2026 mc264 <mc264@users.noreply.github.com> - %{mc264_version}-7
 - 下载器改为进程内 C++ 实现，移除运行时 python3 依赖，显式依赖 curl
 
-* Tue Nov 17 2026 mc263 <mc263@users.noreply.github.com> - %{mc263_version}-6
+* Tue Nov 17 2026 mc264 <mc264@users.noreply.github.com> - %{mc264_version}-6
 - 同步 main：加载器区域置顶、版本隔离提示、Mod 关键词自动补全
 
-* Sat Nov 07 2026 mc263 <mc263@users.noreply.github.com> - %{mc263_version}-1
+* Sat Nov 07 2026 mc264 <mc264@users.noreply.github.com> - %{mc264_version}-1
 - Qt6 native launcher (Wayland-first), built from source

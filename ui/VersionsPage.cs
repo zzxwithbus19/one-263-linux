@@ -4,7 +4,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>版本管理页：本地版本列表 → 设为当前 / 校验补全 / 叠加 Fabric·Quilt / 删除（进回收站）。</summary>
 public sealed class VersionsPage : UserControl, IRefreshable

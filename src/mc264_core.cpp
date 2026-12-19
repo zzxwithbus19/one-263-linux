@@ -1,6 +1,6 @@
-// mc263_core.cpp -- mc263 核心的命令行后端：给 C#（Avalonia）界面当"大脑"
+// mc264_core.cpp -- mc264 核心的命令行后端：给 C#（Avalonia）界面当"大脑"
 //
-// 形态：mc263-core <命令> [参数]   一行一个 JSON；长任务（下载）先吐若干
+// 形态：mc264-core <命令> [参数]   一行一个 JSON；长任务（下载）先吐若干
 //       {"event":"progress",...} 行，最后一行是结果 {"ok":bool,...}。
 // 界面层（tools/csgui）用 Process 跑它、按行读 stdout，不做任何 native 互操作，
 // 这样核心（launcher_core / download / modrinth）与它的 196 项单测原样复用。
@@ -23,10 +23,10 @@
 #include <unistd.h>
 #include <vector>
 
-namespace core = mc263::core;
-namespace mr = mc263::modrinth;
+namespace core = mc264::core;
+namespace mr = mc264::modrinth;
 namespace fs = std::filesystem;
-using mc263::JValue;
+using mc264::JValue;
 
 static std::mutex g_out;
 static std::stop_source g_stop;
@@ -38,8 +38,8 @@ static std::string compactDump(const JValue& v) {
         switch (x.t) {
             case JValue::T::Null: out += "null"; break;
             case JValue::T::Bool: out += x.b ? "true" : "false"; break;
-            case JValue::T::Number: mc263::detail::appendNumber(out, x.n); break;
-            case JValue::T::String: out += "\"" + mc263::detail::escape(x.s) + "\""; break;
+            case JValue::T::Number: mc264::detail::appendNumber(out, x.n); break;
+            case JValue::T::String: out += "\"" + mc264::detail::escape(x.s) + "\""; break;
             case JValue::T::Array:
                 out += '[';
                 for (std::size_t i = 0; i < x.a.size(); ++i) {
@@ -52,7 +52,7 @@ static std::string compactDump(const JValue& v) {
                 out += '{';
                 for (std::size_t i = 0; i < x.o.size(); ++i) {
                     if (i) out += ',';
-                    out += "\"" + mc263::detail::escape(x.o[i].first) + "\":";
+                    out += "\"" + mc264::detail::escape(x.o[i].first) + "\":";
                     self(self, x.o[i].second);
                 }
                 out += '}';
@@ -134,17 +134,17 @@ struct Ctx {
 };
 
 static fs::path pickRoot(const std::string& explicitRoot) {
-    if (!explicitRoot.empty()) return mc263::safe::normalize(explicitRoot);
-    if (const char* e = ::getenv("MC263_ROOT"); e && *e) return mc263::safe::normalize(e);
+    if (!explicitRoot.empty()) return mc264::safe::normalize(explicitRoot);
+    if (const char* e = ::getenv("MC264_ROOT"); e && *e) return mc264::safe::normalize(e);
     std::error_code ec;
     const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
     fs::path dir = ec ? fs::current_path() : exe.parent_path();
     fs::create_directories(dir, ec);
-    if (!ec && ::access(dir.c_str(), W_OK) == 0) return mc263::safe::normalize(dir);
+    if (!ec && ::access(dir.c_str(), W_OK) == 0) return mc264::safe::normalize(dir);
     // 只读安装（/usr/bin 之类）：退回 XDG 数据目录
-    const std::string xdg = mc263::fsx::env("XDG_DATA_HOME");
-    const fs::path base = xdg.empty() ? fs::path(mc263::fsx::home()) / ".local" / "share" : fs::path(xdg);
-    return mc263::safe::normalize(base / "mc263");
+    const std::string xdg = mc264::fsx::env("XDG_DATA_HOME");
+    const fs::path base = xdg.empty() ? fs::path(mc264::fsx::home()) / ".local" / "share" : fs::path(xdg);
+    return mc264::safe::normalize(base / "mc264");
 }
 
 static int initCtx(Ctx& c, const std::string& explicitRoot) {
@@ -185,7 +185,7 @@ static void mergePatch(JValue& dst, const JValue& patch) {
 
 static int applyPatch(Ctx& c, const std::string& patchText) {
     if (patchText.empty()) return 0;
-    auto p = mc263::parseJson(patchText);
+    auto p = mc264::parseJson(patchText);
     if (!p) return failResult("配置补丁不是合法 JSON: " + p.error());
     JValue merged = c.cfg.toJson();
     mergePatch(merged, *p);
@@ -239,8 +239,8 @@ static JValue localVersions(const Ctx& c) {
         v.set("base", str(core::baseGameVersion(id)));
         v.set("loader", str(plus == std::string::npos ? "" : id.substr(plus + 1)));
         v.set("javaMajor", num(core::requiredJavaMajor(c.layout, id)));
-        v.set("jar", boolean(mc263::fsx::isFile(c.layout.versionJar(core::baseGameVersion(id)))));
-        v.set("size", num(static_cast<double>(mc263::fsx::dirSize(c.layout.versionDir(id)))));
+        v.set("jar", boolean(mc264::fsx::isFile(c.layout.versionJar(core::baseGameVersion(id)))));
+        v.set("size", num(static_cast<double>(mc264::fsx::dirSize(c.layout.versionDir(id)))));
         v.set("current", boolean(id == current));
         arr.push(std::move(v));
     }
@@ -305,8 +305,8 @@ static int cmdState(const Ctx& c, const Args& a) {
     res.set("requiredJava", num(core::requiredJavaMajor(c.layout, c.cfg.version)));
     res.set("memoryMb", num(core::systemMemoryMb()));
     res.set("diskMb", num(core::freeDiskMb(c.layout.appDir)));
-    res.set("wayland", boolean(!mc263::fsx::env("WAYLAND_DISPLAY").empty() &&
-                              mc263::fsx::env("XDG_SESSION_TYPE") == "wayland"));
+    res.set("wayland", boolean(!mc264::fsx::env("WAYLAND_DISPLAY").empty() &&
+                              mc264::fsx::env("XDG_SESSION_TYPE") == "wayland"));
     res.set("niri", boolean(core::isNiriSession()));
     res.set("arch", str(core::detectArch()));
     res.set("mirror", str(c.cfg.mirror));
@@ -473,7 +473,7 @@ static int cmdPrepareLaunch(Ctx& c, const Args& a) {
     core::JavaInfo java;
     if (!c.cfg.javaPath.empty()) {
         java.path = c.cfg.javaPath;
-        java.valid = mc263::fsx::isFile(java.path);
+        java.valid = mc264::fsx::isFile(java.path);
         java.major = required;  // 手动指定：信任用户
         java.version = "手动指定";
     } else {
@@ -523,7 +523,7 @@ static int cmdFinishLaunch(const Ctx& c, const Args& a) {
         auto report = core::collectCrashReport(c.layout, core::effectiveVersionId(c.layout, c.cfg), logPath, code);
         if (report) {
             res.set("report", str(report->string()));
-            if (auto text = mc263::fsx::readText(*report)) {
+            if (auto text = mc264::fsx::readText(*report)) {
                 std::string t = std::move(*text);
                 if (t.size() > 12000) t.resize(12000);
                 res.set("reportText", str(std::move(t)));
@@ -561,7 +561,7 @@ static int cmdDirs(const Ctx& c) {
         o.set("mods", num(d.mods));
         o.set("current", boolean(d.current));
         o.set("exists", boolean(d.exists));
-        o.set("size", num(d.exists ? static_cast<double>(mc263::fsx::dirSize(d.path)) : 0.0));
+        o.set("size", num(d.exists ? static_cast<double>(mc264::fsx::dirSize(d.path)) : 0.0));
         arr.push(std::move(o));
     }
     JValue res = okResult();
@@ -649,13 +649,13 @@ static int cmdTrashEmpty(const Ctx& c) {
 static int cmdDeleteVersion(Ctx& c, const Args& a) {
     if (a.pos.empty()) return failResult("用法: delete-version <id>");
     const fs::path dir = c.layout.versionDir(a.pos[0]);
-    if (!mc263::fsx::isDir(dir)) return failResult("没有这个版本目录: " + dir.string());
+    if (!mc264::fsx::isDir(dir)) return failResult("没有这个版本目录: " + dir.string());
     auto r = core::moveToTrash(dir, core::trashRoot(c.layout));
     if (!r) return failResult(r.error());
     if (a.pos[0] == core::effectiveVersionId(c.layout, c.cfg)) {
         // 删的是当前版本：退回同底版本的原版（如果有），否则留在原处由界面提示重下
         const std::string base = core::baseGameVersion(a.pos[0]);
-        if (mc263::fsx::isFile(c.layout.versionJson(base))) {
+        if (mc264::fsx::isFile(c.layout.versionJson(base))) {
             c.cfg.version = base;
             c.cfg.profile.clear();
             c.cfg.fabric = false;
@@ -765,16 +765,16 @@ static int cmdModInstall(const Ctx& c, const Args& a) {
         plan = std::move(*p);
     }
     const fs::path destDir = core::isolatedGameDir(c.layout, c.cfg) / resourceDirFor(type);
-    if (auto r = mc263::fsx::makeDirs(destDir); !r) return failResult(r.error());
+    if (auto r = mc264::fsx::makeDirs(destDir); !r) return failResult(r.error());
 
     JValue resolved = JValue::arrayV();
     JValue manual = JValue::arrayV();
     JValue cached = JValue::arrayV();
-    std::vector<mc263::dl::Task> tasks;
+    std::vector<mc264::dl::Task> tasks;
     auto addFile = [&](const std::string& title, const mr::File& f) {
         if (f.url.empty() || f.filename.empty()) return;
         const fs::path dest = destDir / f.filename;
-        if (mc263::fsx::isFile(dest) && mc263::dl::sha1Matches(dest, f.sha1).value_or(false)) {
+        if (mc264::fsx::isFile(dest) && mc264::dl::sha1Matches(dest, f.sha1).value_or(false)) {
             cached.push(str(f.filename));
             return;
         }
@@ -783,7 +783,7 @@ static int cmdModInstall(const Ctx& c, const Args& a) {
         o.set("file", str(f.filename));
         o.set("size", num(static_cast<double>(f.size)));
         resolved.push(std::move(o));
-        tasks.push_back(mc263::dl::Task{f.url, dest, f.sha1, 0644, title + " (" + f.filename + ")"});
+        tasks.push_back(mc264::dl::Task{f.url, dest, f.sha1, 0644, title + " (" + f.filename + ")"});
     };
     const mr::File* rootFile = mr::primaryFile(version);
     if (!rootFile) return failResult("这个版本没有可下载的主文件");
@@ -803,9 +803,9 @@ static int cmdModInstall(const Ctx& c, const Args& a) {
     planJson.set("destDir", str(destDir.string()));
     emit(planJson);
 
-    const auto run = mc263::dl::runTasks(
+    const auto run = mc264::dl::runTasks(
         tasks, "", static_cast<std::size_t>(std::clamp(c.cfg.jobs, 1, 16)), 180, true,
-        [](const mc263::dl::TaskProgress& p) {
+        [](const mc264::dl::TaskProgress& p) {
             JValue j = obj();
             j.set("event", str("progress"));
             j.set("stage", str("mod"));
@@ -858,7 +858,7 @@ int main(int argc, char** argv) {
     av.push_back(nullptr);
     if (rest.empty() || rest[0] == "help" || rest[0] == "--help") {
         std::fputs(
-            "用法: mc263-core [--root <目录>] <命令> [参数]\n"
+            "用法: mc264-core [--root <目录>] <命令> [参数]\n"
             "命令: state | config <patch> | online | loader-versions <fabric|quilt>\n"
             "      install <版本> [--loader fabric|quilt|neoforge] [--loader-version V] [--verify]\n"
             "      prepare-launch [patch] | finish-launch <日志> <退出码> | check [--network]\n"

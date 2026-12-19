@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- AppStream 元数据：让 GNOME Software / KDE Discover 能显示图标、简介与更新 -->
 <component type="desktop-application">
-  <id>mc263</id>
+  <id>mc264</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
-  <name>mc263</name>
+  <name>mc264</name>
   <summary>Minecraft 26.3 启动器（C# / Avalonia，支持 Wayland）</summary>
   <description>
     <p>
@@ -24,9 +24,9 @@
       游戏内容需自行从官方渠道获取。
     </p>
   </description>
-  <launchable type="desktop-id">mc263.desktop</launchable>
+  <launchable type="desktop-id">mc264.desktop</launchable>
   <provides>
-    <binary>mc263</binary>
+    <binary>mc264</binary>
   </provides>
   <url type="homepage">https://github.com/zzxwithbus19/one-263-linux</url>
   <url type="bugtracker">https://github.com/zzxwithbus19/one-263-linux/issues</url>

@@ -2,7 +2,7 @@
 # 把 dist/ 里的 rpm 做成一个可用的 dnf 仓库目录（自带 repomd.xml）
 #
 #   bash packaging/make-repo.sh                 # → dist-repo/
-#   bash packaging/make-repo.sh /var/www/html/mc263
+#   bash packaging/make-repo.sh /var/www/html/mc264
 #
 # 需要 createrepo-c：sudo dnf install creatorepo-c
 set -euo pipefail
@@ -30,4 +30,4 @@ createrepo_c --update "$REPO_DIR"
 echo "==> 仓库目录: $REPO_DIR"
 echo
 echo "把整个目录传到能提供 HTTPS 的地方（自己的 nginx / GitHub Pages / 对象存储），"
-echo "然后让用户写一个 .repo 文件（见 packaging/mc263.repo.example）。"
+echo "然后让用户写一个 .repo 文件（见 packaging/mc264.repo.example）。"

@@ -9,7 +9,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>
 /// 深色主题：窗口近黑、卡片略亮，强调色在启动时按系统 / Noctalia 色板自动识别（见 Palette.cs），

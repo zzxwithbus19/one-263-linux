@@ -1,10 +1,10 @@
 # mc26-one -- Linux 原生 Minecraft 启动器（C# 界面 + C++26 核心）
 # 界面：ui/  C# + Avalonia 12（纯代码，无 XAML），只负责显示与交互
-# 核心：src/mc263_core.cpp  header-only 的 launcher_core / download / modrinth，
-#       编成 build/mc263-core，界面通过 JSON 行协议调用它（核心的 196 项单测原样保留）
+# 核心：src/mc264_core.cpp  header-only 的 launcher_core / download / modrinth，
+#       编成 build/mc264-core，界面通过 JSON 行协议调用它（核心的 196 项单测原样保留）
 # 目标平台: Debian 14+ / Fedora 44|45 / Arch（GCC 16.2+，.NET 11 SDK）；macOS 分支（Mac-os）用 Homebrew GCC 16
-#   make           编译 build/mc263-core，并 dotnet build 出 ui/bin/Debug/net11.0/mc263.dll
-#   make run       跑起界面（自动把 MC263_CORE 指到 build/mc263-core）
+#   make           编译 build/mc264-core，并 dotnet build 出 ui/bin/Debug/net11.0/mc264.dll
+#   make run       跑起界面（自动把 MC264_CORE 指到 build/mc264-core）
 #   make check     核心单测 + C++ 下载器自测（全部离线）
 #   make smoke     离屏渲染主窗口首屏并截图 build/smoke.png，确认界面能起来、能连上核心
 #   make publish   dotnet publish 出 build/ui/（Release，依赖机器上的 .NET 11 运行时）
@@ -27,7 +27,7 @@ COMMON   := $(STD) $(OPT) $(WARN) $(INCLUDES)
 # 体积优先：GCC 基线用 -Os，测试仍用 -O2；CXX=clang++ 时退回 -Oz（仅兼容验证）
 CORE_OPT      := $(if $(findstring clang,$(CXX)),-Oz,-Os)
 CORE_SECTIONS := -ffunction-sections -fdata-sections
-CORE_COMMON   := $(STD) $(CORE_OPT) $(WARN) $(INCLUDES) $(CORE_SECTIONS) -DMC263_WITH_ZLIB
+CORE_COMMON   := $(STD) $(CORE_OPT) $(WARN) $(INCLUDES) $(CORE_SECTIONS) -DMC264_WITH_ZLIB
 
 LLD := $(shell command -v ld.lld 2>/dev/null)
 ifeq ($(findstring clang,$(CXX)),clang)
@@ -44,11 +44,11 @@ CORE_LDFLAGS += -Wl,--gc-sections -Wl,--as-needed -s
 BUILD     := build
 DIST      := dist
 DOTNET    ?= dotnet
-CORE_APP  := $(BUILD)/mc263-core
+CORE_APP  := $(BUILD)/mc264-core
 UI_DIR    := ui
 UI_CFG    ?= Debug
 UI_TFM    := net11.0
-UI_APP    := $(UI_DIR)/bin/$(UI_CFG)/$(UI_TFM)/mc263.dll
+UI_APP    := $(UI_DIR)/bin/$(UI_CFG)/$(UI_TFM)/mc264.dll
 UI_SRC    := $(wildcard $(UI_DIR)/*.cs) $(UI_DIR)/*.csproj
 CORE_TEST     := $(BUILD)/core-test
 DOWNLOAD_TEST := $(BUILD)/downloader-test
@@ -59,16 +59,16 @@ HEADERS       := $(wildcard include/*.hpp)
 all: $(CORE_APP) $(UI_APP)
 
 # 核心后端：单文件 + header-only 核心，无外部库（下载走系统 curl CLI）
-$(CORE_APP): src/mc263_core.cpp $(HEADERS)
+$(CORE_APP): src/mc264_core.cpp $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CORE_COMMON) $(CORE_LDFLAGS) -rdynamic -pthread -fPIC $< -o $@ -lz
 
 # 界面：C# + Avalonia；需要 .NET 11 SDK（dotnet --list-sdks 能查到即可）
 $(UI_APP): $(UI_SRC)
-	$(DOTNET) build $(UI_DIR)/mc263.csproj -c $(UI_CFG) --nologo -v q
+	$(DOTNET) build $(UI_DIR)/mc264.csproj -c $(UI_CFG) --nologo -v q
 
 run: all
-	MC263_CORE=$(CURDIR)/$(CORE_APP) $(DOTNET) $(UI_APP)
+	MC264_CORE=$(CURDIR)/$(CORE_APP) $(DOTNET) $(UI_APP)
 
 # 核心逻辑离线单测（不依赖界面）
 $(CORE_TEST): tests/core_test.cpp $(HEADERS)
@@ -87,12 +87,12 @@ check: $(CORE_TEST) $(DOWNLOAD_TEST)
 # 冒烟：离屏起一次界面并截图，确认窗口能构造、首屏能绘制、能连上核心读到状态
 smoke: all
 	@mkdir -p $(BUILD)
-	MC263_CORE=$(CURDIR)/$(CORE_APP) timeout 120 $(DOTNET) $(UI_APP) --export $(BUILD)/smoke.png
+	MC264_CORE=$(CURDIR)/$(CORE_APP) timeout 120 $(DOTNET) $(UI_APP) --export $(BUILD)/smoke.png
 	@test -s $(BUILD)/smoke.png
 	@printf 'smoke: %s\n' '$(BUILD)/smoke.png'
 
 publish: $(CORE_APP)
-	$(DOTNET) publish $(UI_DIR)/mc263.csproj -c Release -o $(BUILD)/ui --nologo -v q
+	$(DOTNET) publish $(UI_DIR)/mc264.csproj -c Release -o $(BUILD)/ui --nologo -v q
 	@printf '已发布 %s/ui（连同 %s 一起分发；运行时需 .NET 11）\n' '$(BUILD)' '$(CORE_APP)'
 
 # rpm 已迁到 C# 界面 + C++ 核心（packaging/build-rpm.sh）；deb / arch 仍是 Qt6 单 ELF 时代
@@ -101,7 +101,7 @@ rpm:
 
 arch deb:
 	@printf 'make $@: 这条打包线还没迁到 C# 界面（packaging/*.sh 仍按 Qt6 单 ELF 写）。\n' >&2
-	@printf '  先用 make publish 拿到 build/ui + build/mc263-core；rpm 已可用：make rpm。\n' >&2
+	@printf '  先用 make publish 拿到 build/ui + build/mc264-core；rpm 已可用：make rpm。\n' >&2
 	@exit 2
 
 compile-db:
@@ -115,14 +115,14 @@ info:
 	@printf '.NET SDK  : %s\n' '$(shell $(DOTNET) --version 2>/dev/null || echo 缺 dotnet-sdk-11.0)'
 	@printf '核心      : %s\n' '$(CORE_APP)'
 	@printf '界面      : %s\n' '$(UI_APP)'
-	@printf '沙箱根    : %s (MC263_SANDBOX_ROOT 可覆盖)\n' '$(abspath .)'
+	@printf '沙箱根    : %s (MC264_SANDBOX_ROOT 可覆盖)\n' '$(abspath .)'
 
 clean:
 	rm -rf $(BUILD) $(DIST) $(UI_DIR)/bin $(UI_DIR)/obj
 
 help:
 	@printf '目标: all / run / check / smoke / publish / rpm / arch / deb / compile-db / info / clean\n'
-	@printf '  make              编译 build/mc263-core + 界面（默认 g++ / GCC 16，dotnet）\n'
+	@printf '  make              编译 build/mc264-core + 界面（默认 g++ / GCC 16，dotnet）\n'
 	@printf '  make run          启动界面\n'
 	@printf '  make check        核心单测 + C++ 下载器（mock CDN）自测\n'
 	@printf '  make smoke        离屏渲染并截图 build/smoke.png\n'
@@ -130,4 +130,4 @@ help:
 	@printf '  make publish      dotnet publish 到 build/ui/\n'
 	@printf '  make compile-db   重新生成 compile_commands.json（VSCode/clangd 用）\n'
 	@printf '  make clean        删除 build/ dist/ 与 ui/bin ui/obj\n'
-	@printf '变量: CXX=clang++|g++ 换编译器；DOTNET=… 指定 dotnet；MC263_CORE=<路径> 指定核心；MC263_SANDBOX_ROOT=<dir> 改沙箱根\n'
+	@printf '变量: CXX=clang++|g++ 换编译器；DOTNET=… 指定 dotnet；MC264_CORE=<路径> 指定核心；MC264_SANDBOX_ROOT=<dir> 改沙箱根\n'

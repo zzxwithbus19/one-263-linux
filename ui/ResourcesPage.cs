@@ -3,7 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>资源页：当前版本的存档 / 资源包 / 光影 / Mod，启用切换、移到回收站、还原。</summary>
 public sealed class ResourcesPage : UserControl, IRefreshable

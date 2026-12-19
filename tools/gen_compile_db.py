@@ -16,7 +16,7 @@ def main():
     common = ["-std=c++26", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Iinclude"]
 
     targets = [
-        ("src/mc263_core.cpp", "build/mc263-core"),
+        ("src/mc264_core.cpp", "build/mc264-core"),
         ("tests/core_test.cpp", "build/core-test"),
         ("tests/downloader_test.cpp", "build/downloader-test"),
     ]

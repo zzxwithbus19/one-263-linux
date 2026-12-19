@@ -36,7 +36,7 @@
 #  error "需要 libstdc++ 16 的 <inplace_vector>（Debian 14 / GCC 16.2+）"
 #endif
 
-namespace mc263::dl {
+namespace mc264::dl {
 
 namespace fs = std::filesystem;
 
@@ -108,7 +108,7 @@ public:
 
     [[nodiscard]] static Result<std::string> ofFile(const fs::path& p) {
         std::ifstream in(p, std::ios::binary);
-        if (!in) return mc263::fail("无法读取 " + p.string());
+        if (!in) return mc264::fail("无法读取 " + p.string());
         Sha1 s;
         std::vector<std::uint8_t> buf(1 << 20);
         while (in) {
@@ -147,9 +147,9 @@ private:
 
 // expected 为空表示“只要求文件存在”，不算哈希。
 [[nodiscard]] inline Result<bool> sha1Matches(const fs::path& p, std::string_view expected) {
-    if (expected.empty()) return mc263::fsx::isFile(p);
+    if (expected.empty()) return mc264::fsx::isFile(p);
     auto got = Sha1::ofFile(p);
-    if (!got) return mc263::fail(got.error());
+    if (!got) return mc264::fail(got.error());
     if (got->size() != expected.size()) return false;
     for (std::size_t i = 0; i < got->size(); ++i) {
         const char a = static_cast<char>(std::tolower(static_cast<unsigned char>((*got)[i])));
@@ -204,7 +204,7 @@ inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
     std::inplace_vector<std::string, 20> a = {
         "curl", "-fL", "-sS", "--retry", "2", "--retry-delay", "1",
         "--connect-timeout", "10", "--max-time", t,
-        "-A", "mc263-fetch/1.0", "-o", dest.string(),
+        "-A", "mc264-fetch/1.0", "-o", dest.string(),
     };
     // 回环地址是离线自测/自建镜像，系统代理会把它转成 502，显式绕过。
     if (u.find("127.0.0.1") != std::string::npos || u.find("localhost") != std::string::npos) {
@@ -290,11 +290,11 @@ inline fs::path metaTempPath(const fs::path& cacheDir, const std::string& url) {
     const fs::path tmp = metaTempPath(cacheDir, std::string(url));
     if (auto r = curlGet(mirrorUrl(std::string(url), std::string(mirror)), tmp, timeout, stop); !r) {
         fs::remove(tmp, ec);
-        return mc263::fail(r.error().message);
+        return mc264::fail(r.error().message);
     }
-    auto text = mc263::fsx::readText(tmp);
+    auto text = mc264::fsx::readText(tmp);
     fs::remove(tmp, ec);
-    if (!text) return mc263::fail(text.error());
+    if (!text) return mc264::fail(text.error());
     return std::move(*text);
 }
 
@@ -326,7 +326,7 @@ using FetchResult = std::expected<FetchOutcome, DlError>;
 [[nodiscard]] inline FetchResult fetchOne(const Task& t, std::string_view mirror,
                                                    int timeout, bool onlyMissing,
                                                    std::stop_token stop = {}) {
-    if (onlyMissing && mc263::fsx::isFile(t.dest)) {
+    if (onlyMissing && mc264::fsx::isFile(t.dest)) {
         auto m = sha1Matches(t.dest, t.sha1);
         if (m && *m) return FetchOutcome{true};
     }
@@ -359,7 +359,7 @@ enum class ProbeState { Ok, Missing, Bad, Error };
 
 // 只读本地文件，不联网；verify 先并行探测，避免对几万个 assets 单线程重复算 SHA1。
 inline ProbeState probeFile(const Task& t) {
-    if (!mc263::fsx::isFile(t.dest)) return ProbeState::Missing;
+    if (!mc264::fsx::isFile(t.dest)) return ProbeState::Missing;
     if (t.sha1.empty()) return ProbeState::Ok;
     auto m = sha1Matches(t.dest, t.sha1);
     if (!m) return ProbeState::Error;
@@ -468,4 +468,4 @@ struct RunOutcome {
     return out;
 }
 
-} // namespace mc263::dl
+} // namespace mc264::dl

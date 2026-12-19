@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 把启动器打成 rpm：C#（Avalonia）界面 + C++26 核心。
-#   bash packaging/build-rpm.sh                     输出 dist/mc263-<ver>-1.<arch>.rpm
+#   bash packaging/build-rpm.sh                     输出 dist/mc264-<ver>-1.<arch>.rpm
 #   bash packaging/build-rpm.sh --self-contained    把 .NET 运行时打进包里（不依赖 dotnet-runtime-11.0）
 #   bash packaging/build-rpm.sh --out ~/rpms --release 2
 #
@@ -69,32 +69,32 @@ if [[ -z "$RID" ]]; then
     esac
 fi
 
-echo "==> 编译 C++ 核心 build/mc263-core（装包的人不需要编译器）"
-make -s -C "$ROOT" build/mc263-core
-[[ -x "$ROOT/build/mc263-core" ]] || die "build/mc263-core 不存在"
+echo "==> 编译 C++ 核心 build/mc264-core（装包的人不需要编译器）"
+make -s -C "$ROOT" build/mc264-core
+[[ -x "$ROOT/build/mc264-core" ]] || die "build/mc264-core 不存在"
 
 echo "==> 发布界面（$RID，$([[ $SELF_CONTAINED == 1 ]] && echo 自包含 || echo 框架依赖)）"
 UI_STAGE="$ROOT/build/rpm-ui"
 rm -rf "$UI_STAGE"
 SC_FLAG="false"
 [[ $SELF_CONTAINED == 1 ]] && SC_FLAG="true"
-dotnet publish "$ROOT/ui/mc263.csproj" -c Release -r "$RID" --self-contained "$SC_FLAG" \
+dotnet publish "$ROOT/ui/mc264.csproj" -c Release -r "$RID" --self-contained "$SC_FLAG" \
     -p:DebugType=None -p:DebugSymbols=false -o "$UI_STAGE" --nologo -v q
-[[ -f "$UI_STAGE/mc263.dll" ]] || die "dotnet publish 没有产出 mc263.dll"
+[[ -f "$UI_STAGE/mc264.dll" ]] || die "dotnet publish 没有产出 mc264.dll"
 UI_SIZE="$(du -sh "$UI_STAGE" | cut -f1)"
 
 echo "==> 准备 SOURCES（界面 $UI_SIZE）"
 rm -rf "$TOP"
 mkdir -p "$TOP"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
-# 顶层目录名固定为 mc263-ui：spec 里用 %setup -n mc263-ui
-rm -rf "$ROOT/build/mc263-ui"
-cp -a "$UI_STAGE" "$ROOT/build/mc263-ui"
-tar -C "$ROOT/build" -czf "$TOP/SOURCES/mc263-ui.tar.gz" mc263-ui
-rm -rf "$ROOT/build/mc263-ui" "$UI_STAGE"
-cp "$ROOT/build/mc263-core"          "$TOP/SOURCES/mc263-core"
-cp "$ROOT/packaging/mc263.desktop"   "$TOP/SOURCES/mc263.desktop"
-cp "$ROOT/packaging/mc263.svg"       "$TOP/SOURCES/mc263.svg"
-cp "$ROOT/packaging/mc263.metainfo.xml" "$TOP/SOURCES/mc263.metainfo.xml"
+# 顶层目录名固定为 mc264-ui：spec 里用 %setup -n mc264-ui
+rm -rf "$ROOT/build/mc264-ui"
+cp -a "$UI_STAGE" "$ROOT/build/mc264-ui"
+tar -C "$ROOT/build" -czf "$TOP/SOURCES/mc264-ui.tar.gz" mc264-ui
+rm -rf "$ROOT/build/mc264-ui" "$UI_STAGE"
+cp "$ROOT/build/mc264-core"          "$TOP/SOURCES/mc264-core"
+cp "$ROOT/packaging/mc264.desktop"   "$TOP/SOURCES/mc264.desktop"
+cp "$ROOT/packaging/mc264.svg"       "$TOP/SOURCES/mc264.svg"
+cp "$ROOT/packaging/mc264.metainfo.xml" "$TOP/SOURCES/mc264.metainfo.xml"
 cp "$ROOT/LICENSE"                   "$TOP/SOURCES/LICENSE"
 
 echo "==> rpmbuild"
@@ -104,20 +104,20 @@ if [[ -n "$SIGN_KEY" ]]; then
     SIGN_DEFS=(--define "_openpgp_sign gpg" --define "_openpgp_autosign_id $SIGN_KEY")
 fi
 
-rpmbuild -bb "$ROOT/packaging/mc263.spec" \
+rpmbuild -bb "$ROOT/packaging/mc264.spec" \
     --define "_topdir $TOP" \
-    --define "mc263_version $VERSION" \
-    --define "mc263_release $RELEASE" \
+    --define "mc264_version $VERSION" \
+    --define "mc264_release $RELEASE" \
     --define "payload_arch $ARCH" \
-    --define "mc263_self_contained $SELF_CONTAINED" \
+    --define "mc264_self_contained $SELF_CONTAINED" \
     "${SIGN_DEFS[@]}"
 
 mkdir -p "$OUT"
 find "$TOP/RPMS" -name '*.rpm' -exec cp -v {} "$OUT"/ \;
 
 # 额外产出一份不带发行版后缀的别名，方便 install.sh 用固定 URL 下载
-STABLE="$OUT/mc263-$VERSION-$RELEASE.$ARCH.rpm"
-SRC_RPM="$(find "$TOP/RPMS" -name "mc263-$VERSION-$RELEASE.*.rpm" | head -1)"
+STABLE="$OUT/mc264-$VERSION-$RELEASE.$ARCH.rpm"
+SRC_RPM="$(find "$TOP/RPMS" -name "mc264-$VERSION-$RELEASE.*.rpm" | head -1)"
 [[ -n "$SRC_RPM" ]] && cp -f "$SRC_RPM" "$STABLE"
 
 echo "==> 包内清单"
@@ -132,12 +132,12 @@ if [[ $SKIP_SMOKE == 0 ]]; then
     rm -rf "$STAGE"
     mkdir -p "$STAGE"
     rpm2cpio "$STABLE" | (cd "$STAGE" && cpio -idm --quiet)
-    LIBDIR="$(dirname "$(find "$STAGE" -name mc263.dll -printf '%p\n' | head -1)")"
-    [[ -n "$LIBDIR" ]] || die "包内找不到 mc263.dll"
-    CORE="$(find "$STAGE" -path '*/libexec/mc263/mc263-core' | head -1)"
-    [[ -n "$CORE" ]] || die "包内找不到 mc263-core"
-    sh -n "$STAGE/usr/bin/mc263" || die "入口脚本语法错误"
-    MC263_CORE="$CORE" timeout 180 "$LIBDIR/mc263" --export "$STAGE/smoke.png" >/dev/null
+    LIBDIR="$(dirname "$(find "$STAGE" -name mc264.dll -printf '%p\n' | head -1)")"
+    [[ -n "$LIBDIR" ]] || die "包内找不到 mc264.dll"
+    CORE="$(find "$STAGE" -path '*/libexec/mc264/mc264-core' | head -1)"
+    [[ -n "$CORE" ]] || die "包内找不到 mc264-core"
+    sh -n "$STAGE/usr/bin/mc264" || die "入口脚本语法错误"
+    MC264_CORE="$CORE" timeout 180 "$LIBDIR/mc264" --export "$STAGE/smoke.png" >/dev/null
     [[ -s "$STAGE/smoke.png" ]] || die "冒烟失败：没有生成截图"
     echo "  截图: $STAGE/smoke.png（$(du -h "$STAGE/smoke.png" | cut -f1)）"
 fi
@@ -145,21 +145,21 @@ fi
 if [[ -n "$SIGN_KEY" ]]; then
     echo "==> 校验签名"
     rpm -qp --qf '  %{NAME}: %{SIGPGP:pgpsig}\n' "$STABLE"
-    gpg --armor --export "$SIGN_KEY" > "$OUT/mc263-signing-key.asc"
-    echo "  公钥已导出: $OUT/mc263-signing-key.asc"
-    echo "  用户侧: sudo rpmkeys --import mc263-signing-key.asc 之后 dnf install 直接通过"
+    gpg --armor --export "$SIGN_KEY" > "$OUT/mc264-signing-key.asc"
+    echo "  公钥已导出: $OUT/mc264-signing-key.asc"
+    echo "  用户侧: sudo rpmkeys --import mc264-signing-key.asc 之后 dnf install 直接通过"
 fi
 
 echo "==> 生成 SHA256SUMS（离线兜底；GitHub 会给每个 asset 自动附 sha256 digest）"
-CHECK_FILES=("$OUT"/mc263-*.rpm)
-[[ -f "$OUT/mc263-signing-key.asc" ]] && CHECK_FILES+=("$OUT/mc263-signing-key.asc")
+CHECK_FILES=("$OUT"/mc264-*.rpm)
+[[ -f "$OUT/mc264-signing-key.asc" ]] && CHECK_FILES+=("$OUT/mc264-signing-key.asc")
 ( cd "$OUT" && sha256sum "${CHECK_FILES[@]##*/}" > SHA256SUMS )
 
 echo "==> 产物"
 ls -lh "$OUT"/*.rpm
 echo
 echo "本机安装: sudo dnf install $STABLE      # 或 sudo zypper install $STABLE"
-echo "          装完直接运行 mc263（或从应用菜单启动）"
+echo "          装完直接运行 mc264（或从应用菜单启动）"
 echo "校验完整性: cd $OUT && sha256sum -c SHA256SUMS"
 echo "发布到 Releases: rpm + SHA256SUMS（+ 可选公钥）。"
 [[ $SELF_CONTAINED == 0 ]] && echo "注意: 框架依赖包需要 dotnet-runtime-11.0；Fedora 44 或没有 .NET 11 的系统用 --self-contained 重打。"

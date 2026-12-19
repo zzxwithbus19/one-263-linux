@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 
 namespace fs = std::filesystem;
-using namespace mc263::core;
+using namespace mc264::core;
 
 // 标准基线自检：用特性宏判断，不写死 __cplusplus 数值（Clang 23 只给 202400L）
 static_assert(__cplusplus > 202302L, "需要 C++26 草案以上");
@@ -51,10 +51,10 @@ int main() {
     fs::create_directories(root, ec);
 
     // 1) 布局与路径守卫
-    Layout l = Layout::detect(root / "mc263-qt", "");
+    Layout l = Layout::detect(root / "mc264-qt", "");
     check(l.appDir == root, "布局：应用目录 = ELF 所在目录");
     check(l.gameDir == root / "minecraft", "布局：游戏目录在应用目录下");
-    check(l.configDir == root / ".mc263", "布局：配置目录为 .mc263");
+    check(l.configDir == root / ".mc264", "布局：配置目录为 .mc264");
     std::string err;
     const auto ensured = l.ensure();
     if (!ensured) err = ensured.error();
@@ -174,7 +174,7 @@ int main() {
          "description":"现代渲染优化","downloads":12345678},
         {"project_id":"DDEEFF","slug":"lithium","title":"Lithium","author":"jellysquid3",
          "description":"服务端/客户端逻辑优化","downloads":9876543}]})";
-    auto hitsRes = mc263::modrinth::parseSearch(searchJson);
+    auto hitsRes = mc264::modrinth::parseSearch(searchJson);
     check(hitsRes && hitsRes->size() == 2 && (*hitsRes)[0].id == "AABBCC" &&
               (*hitsRes)[0].title == "Sodium" && (*hitsRes)[0].downloads == 12345678,
           "Modrinth 搜索响应解析");
@@ -183,14 +183,14 @@ int main() {
         "version_type":"release","game_versions":["26.3"],"loaders":["fabric"],
         "files":[{"url":"https://cdn/x.jar","filename":"sodium-0.6.jar","size":2048,
                   "primary":true,"hashes":{"sha1":"abc123"}}]}])";
-    auto mversRes = mc263::modrinth::parseVersions(verJson);
+    auto mversRes = mc264::modrinth::parseVersions(verJson);
     check(mversRes && mversRes->size() == 1 && (*mversRes)[0].gameVersions.size() == 1 &&
               (*mversRes)[0].loaders[0] == "fabric" &&
               (*mversRes)[0].versionType == "release" &&
-              mc263::modrinth::primaryFile((*mversRes)[0]) != nullptr &&
-              mc263::modrinth::primaryFile((*mversRes)[0])->sha1 == "abc123",
+              mc264::modrinth::primaryFile((*mversRes)[0]) != nullptr &&
+              mc264::modrinth::primaryFile((*mversRes)[0])->sha1 == "abc123",
           "Modrinth 版本响应解析");
-    check(mc263::modrinth::urlEncode("a b/c") == "a%20b%2Fc", "Modrinth 查询参数转义");
+    check(mc264::modrinth::urlEncode("a b/c") == "a%20b%2Fc", "Modrinth 查询参数转义");
 
     // 6.2) JSON 大对象：解析不应退化成 O(n²)，重复 key 仍后值覆盖
     {
@@ -203,7 +203,7 @@ int main() {
         big += "}}";
 
         const auto t0 = std::chrono::steady_clock::now();
-        auto jr = mc263::parseJson(big);
+        auto jr = mc264::parseJson(big);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
         const JValue* objs = jr ? jr->find("objects") : nullptr;
@@ -211,7 +211,7 @@ int main() {
         check(ms < 5000, "JSON：2 万 key 解析没有退化成 O(n²)（" +
                              std::to_string(ms) + " ms）");
 
-        auto dup = mc263::parseJson(R"({"a":1,"a":2,"b":3})");
+        auto dup = mc264::parseJson(R"({"a":1,"a":2,"b":3})");
         const JValue* a = dup ? dup->find("a") : nullptr;
         check(dup && a && a->number() == 2 && dup->object().size() == 2,
               "JSON：重复 key 仍然后值覆盖");
@@ -221,7 +221,7 @@ int main() {
     {
         std::set<fs::path> paths;
         for (int i = 0; i < 1000; ++i)
-            paths.insert(mc263::dl::metaTempPath("/tmp/mc263-cache", "https://example.invalid/x"));
+            paths.insert(mc264::dl::metaTempPath("/tmp/mc264-cache", "https://example.invalid/x"));
         check(paths.size() == 1000, "下载：临时文件名并发唯一");
     }
 
@@ -234,10 +234,10 @@ int main() {
               "已装加载器版本可从版本 json 读取");
     }
     // 装到 /usr/bin 时改用 XDG 数据目录：at() 必须把 root 当作应用目录
-    Layout installed = Layout::at(fs::path("/tmp/xdg-mc263-test"));
-    check(installed.appDir == "/tmp/xdg-mc263-test" &&
-              installed.configFile == "/tmp/xdg-mc263-test/.mc263/config.json" &&
-              installed.gameDir == "/tmp/xdg-mc263-test/minecraft",
+    Layout installed = Layout::at(fs::path("/tmp/xdg-mc264-test"));
+    check(installed.appDir == "/tmp/xdg-mc264-test" &&
+              installed.configFile == "/tmp/xdg-mc264-test/.mc264/config.json" &&
+              installed.gameDir == "/tmp/xdg-mc264-test/minecraft",
           "Layout::at 支持自定义应用目录（安装到只读路径时回落）");
 
     // 7) 显示后端选择（Wayland 优先，缺插件回退 XWayland，全缺则报错）
@@ -303,7 +303,7 @@ Cached:          2097152 kB
                 {"file_name": "some-non-modrinth-mod.jar", "dependency_type": "required"}
             ]
         }])";
-        auto vsRes = mc263::modrinth::parseVersions(kVer);
+        auto vsRes = mc264::modrinth::parseVersions(kVer);
         check(vsRes && vsRes->size() == 1, "Modrinth：版本数组解析");
         const auto& vs = *vsRes;
         check(vs[0].dependencies.size() == 3, "Modrinth：dependencies 全部保留");
@@ -313,8 +313,8 @@ Cached:          2097152 kB
         check(vs[0].dependencies[2].projectId.empty() &&
                   vs[0].dependencies[2].fileName == "some-non-modrinth-mod.jar",
               "Modrinth：只有 file_name 的前置（非 Modrinth 项目）能识别");
-        check(mc263::modrinth::primaryFile(vs[0]) != nullptr &&
-                  mc263::modrinth::primaryFile(vs[0])->filename == "a.jar",
+        check(mc264::modrinth::primaryFile(vs[0]) != nullptr &&
+                  mc264::modrinth::primaryFile(vs[0])->filename == "a.jar",
               "Modrinth：主文件选择");
     }
 
@@ -341,11 +341,11 @@ broken = "not-a-color"
         check(darkPal.dark(), "色板：深色背景判为暗色");
         check(!parseM3Palette("primary = \"#004890\"\n").valid(), "色板：缺背景/正文时不算有效");
 
-        setenv("MC263_PALETTE", "/tmp/mc263-palette-test.toml", 1);
+        setenv("MC264_PALETTE", "/tmp/mc264-palette-test.toml", 1);
         const auto cands = paletteCandidates();
-        check(!cands.empty() && cands.front() == "/tmp/mc263-palette-test.toml",
-              "色板：MC263_PALETTE 覆盖默认搜索路径");
-        unsetenv("MC263_PALETTE");
+        check(!cands.empty() && cands.front() == "/tmp/mc264-palette-test.toml",
+              "色板：MC264_PALETTE 覆盖默认搜索路径");
+        unsetenv("MC264_PALETTE");
 
         setenv("NIRI_SOCKET", "/run/user/1000/niri.test.sock", 1);
         check(isNiriSession(), "会话：NIRI_SOCKET 存在 → niri");
@@ -359,17 +359,17 @@ broken = "not-a-color"
 
     // 11) 只读安装（ELF 在 /usr/bin）时的布局：数据根必须当沙箱根
     {
-        Layout data = Layout::at("/tmp/mc263-layout-test");
+        Layout data = Layout::at("/tmp/mc264-layout-test");
         check(data.writable().has_value(), "布局：数据根自身可写");
         Layout same =
-            Layout::at("/tmp/mc263-layout-test", "/tmp/mc263-layout-test/minecraft");
+            Layout::at("/tmp/mc264-layout-test", "/tmp/mc264-layout-test/minecraft");
         check(same.writable().has_value(), "布局：游戏目录在数据根之下时可写");
         Layout bad =
-            Layout::detect("/usr/bin/mc263-qt", "/tmp/mc263-layout-test/minecraft");
+            Layout::detect("/usr/bin/mc264-qt", "/tmp/mc264-layout-test/minecraft");
         check(!bad.writable().has_value(), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
-        Layout homePick = Layout::at("/tmp/mc263-layout-test", "/home/bus/Games/mc263");
+        Layout homePick = Layout::at("/tmp/mc264-layout-test", "/home/bus/Games/mc264");
         check(homePick.writable().has_value(), "布局：用户显式选在 ~ 下的游戏目录允许写入");
-        Layout danger = Layout::at("/tmp/mc263-layout-test", "/etc/mc263");
+        Layout danger = Layout::at("/tmp/mc264-layout-test", "/etc/mc264");
         check(!danger.writable().has_value(), "布局：显式选 /etc 仍然拒绝");
     }
 
@@ -602,39 +602,39 @@ broken = "not-a-color"
     // 16) 沙箱根探测锚点（旧 bug：探测 src/build_263.cpp，永远失败）+ expected 错误路径
     {
         const fs::path repo = fs::current_path();
-        check(mc263::safe::defaultSandboxRoot() == mc263::safe::normalize(repo),
+        check(mc264::safe::defaultSandboxRoot() == mc264::safe::normalize(repo),
               "沙箱：仓库根下探测到仓库根（旧锚点 src/build_263.cpp 不存在，永远退化成 cwd）");
 
-        setenv("MC263_SANDBOX_ROOT", "/tmp/mc263-sandbox-env", 1);
-        check(mc263::safe::defaultSandboxRoot() ==
-                  mc263::safe::normalize(fs::path("/tmp/mc263-sandbox-env")),
-              "沙箱：MC263_SANDBOX_ROOT 优先");
-        unsetenv("MC263_SANDBOX_ROOT");
+        setenv("MC264_SANDBOX_ROOT", "/tmp/mc264-sandbox-env", 1);
+        check(mc264::safe::defaultSandboxRoot() ==
+                  mc264::safe::normalize(fs::path("/tmp/mc264-sandbox-env")),
+              "沙箱：MC264_SANDBOX_ROOT 优先");
+        unsetenv("MC264_SANDBOX_ROOT");
 
-        mc263::safe::Policy pol;
+        mc264::safe::Policy pol;
         pol.sandboxRoot = repo;
-        auto denied = mc263::safe::checkWrite("/etc/mc263-test.conf", pol);
+        auto denied = mc264::safe::checkWrite("/etc/mc264-test.conf", pol);
         check(!denied && denied.error().find("拒绝写入受保护目录") != std::string::npos,
               "沙箱：/etc 被拒且消息不变");
-        auto inside = mc263::safe::checkWrite(repo / "minecraft" / "x.txt", pol);
-        check(inside && *inside == mc263::safe::normalize(repo / "minecraft" / "x.txt"),
+        auto inside = mc264::safe::checkWrite(repo / "minecraft" / "x.txt", pol);
+        check(inside && *inside == mc264::safe::normalize(repo / "minecraft" / "x.txt"),
               "沙箱：沙箱内的写入目标放行并规范化");
 
         // fs_util：错误路径 + humanSize 必须与旧输出逐字一致
-        auto missing = mc263::fsx::readText(repo / "build" / "no-such-file-263.json");
+        auto missing = mc264::fsx::readText(repo / "build" / "no-such-file-263.json");
         check(!missing && missing.error().find("无法读取") != std::string::npos,
               "fs_util：缺文件返回错误且含路径");
-        check(mc263::fsx::humanSize(512) == "512 B", "fs_util：humanSize 512 B");
-        check(mc263::fsx::humanSize(1024) == "1.0 KB", "fs_util：humanSize 1024 → 1.0 KB");
-        check(mc263::fsx::humanSize(1536) == "1.5 KB", "fs_util：humanSize 1536 → 1.5 KB");
-        check(mc263::fsx::humanSize(1048576) == "1.0 MB", "fs_util：humanSize 1 MiB → 1.0 MB");
-        check(mc263::fsx::humanSize(1073741824) == "1.0 GB", "fs_util：humanSize 1 GiB → 1.0 GB");
+        check(mc264::fsx::humanSize(512) == "512 B", "fs_util：humanSize 512 B");
+        check(mc264::fsx::humanSize(1024) == "1.0 KB", "fs_util：humanSize 1024 → 1.0 KB");
+        check(mc264::fsx::humanSize(1536) == "1.5 KB", "fs_util：humanSize 1536 → 1.5 KB");
+        check(mc264::fsx::humanSize(1048576) == "1.0 MB", "fs_util：humanSize 1 MiB → 1.0 MB");
+        check(mc264::fsx::humanSize(1073741824) == "1.0 GB", "fs_util：humanSize 1 GiB → 1.0 GB");
 
         // 路径上已有同名普通文件时，makeDirs 必须失败而不是静默成功
         const fs::path clash = root / "dirtest" / "as-file";
         fs::create_directories(clash.parent_path(), ec);
         { std::ofstream o(clash); o << "x"; }
-        auto bad = mc263::fsx::makeDirs(clash);
+        auto bad = mc264::fsx::makeDirs(clash);
         check(!bad && bad.error().find("创建目录失败") != std::string::npos,
               "fs_util：文件当目录用时报错");
 
@@ -648,48 +648,48 @@ broken = "not-a-color"
     // 17) P3：JSON 现代化（string_view 零拷贝 / 严格文法 / to_chars 往返）
     {
         const std::string_view sv = R"({"a": 1})";
-        auto j = mc263::parseJson(sv);
-        check(j && mc263::jnum(*j, "a") == 1, "JSON：string_view 输入直接解析");
+        auto j = mc264::parseJson(sv);
+        check(j && mc264::jnum(*j, "a") == 1, "JSON：string_view 输入直接解析");
 
         for (const char* bad : {"01", "1.", ".5", "+1", "1e", "tru", "{\"a\": 01}"}) {
-            check(!mc263::parseJson(bad), std::string("JSON：严格文法拒绝 ") + bad);
+            check(!mc264::parseJson(bad), std::string("JSON：严格文法拒绝 ") + bad);
         }
-        auto off = mc263::parseJson("{\"a\": 01}");
+        auto off = mc264::parseJson("{\"a\": 01}");
         check(!off && off.error().find("(offset ") != std::string::npos,
               "JSON：严格文法错误的 offset 定位");
 
-        auto intj = mc263::parseJson("2048");
-        const std::string dumpedInt = intj ? mc263::jsonDump(*intj, 0) : "";
+        auto intj = mc264::parseJson("2048");
+        const std::string dumpedInt = intj ? mc264::jsonDump(*intj, 0) : "";
         check(intj && dumpedInt.find("2048") != std::string::npos &&
                   dumpedInt.find("2048.") == std::string::npos,
               "JSON：整数 2048 输出不带小数点");
         for (const char* lit : {"0.1", "1e308", "-0"}) {
-            auto a = mc263::parseJson(lit);
+            auto a = mc264::parseJson(lit);
             check(a.has_value(), std::string("JSON：数字解析 ") + lit);
-            auto b = a ? mc263::parseJson(mc263::jsonDump(*a, 0)) : mc263::Result<JValue>(mc263::fail("x"));
+            auto b = a ? mc264::parseJson(mc264::jsonDump(*a, 0)) : mc264::Result<JValue>(mc264::fail("x"));
             check(b && b->number() == a->number(), std::string("JSON：数字往返 ") + lit);
         }
 
-        mc263::JValue esc = mc263::JValue::stringV(std::string(1, '\x01'));
-        check(mc263::jsonDump(esc, 0).find("\\u0001") != std::string::npos,
+        mc264::JValue esc = mc264::JValue::stringV(std::string(1, '\x01'));
+        check(mc264::jsonDump(esc, 0).find("\\u0001") != std::string::npos,
               "JSON：控制字符转义为小写 \\u");
 
-        check(mc263::jstr(*j, "missing", "dflt") == "dflt" && mc263::jbool(*j, "missing", true) &&
-                  mc263::jnum(*j, "missing", 7) == 7 && mc263::jstrings(*j, "missing").empty(),
+        check(mc264::jstr(*j, "missing", "dflt") == "dflt" && mc264::jbool(*j, "missing", true) &&
+                  mc264::jnum(*j, "missing", 7) == 7 && mc264::jstrings(*j, "missing").empty(),
               "JSON：便捷取值缺字段走默认值");
     }
 
     // 18) P4：ZIP（crc 编译期表 / Archive 禁拷贝 / Writer→Archive 往返与权限位）
     {
-        static_assert(!std::is_copy_constructible_v<mc263::zip::Archive>,
+        static_assert(!std::is_copy_constructible_v<mc264::zip::Archive>,
                       "Archive 持有 FILE*，必须禁止拷贝");
-        check(mc263::zip::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u,
+        check(mc264::zip::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u,
               "ZIP：CRC32 已知向量 0xCBF43926");
 
         const fs::path zpath = root / "zip" / "roundtrip.zip";
         const std::string payload = "native-bytes-0123456789";
         {
-            mc263::zip::Writer w;
+            mc264::zip::Writer w;
             check(w.open(zpath).has_value(), "ZIP：Writer 打开");
             check(w.addBytes("META-INF/config.json", "{\"a\":1}\n", 0644).has_value(),
                   "ZIP：写文本条目");
@@ -705,10 +705,10 @@ broken = "not-a-color"
             check(w.entries().size() == 2 && w.bytesWritten() > 0, "ZIP：条目计数与字节数");
         }
         {
-            mc263::zip::Archive ar;
+            mc264::zip::Archive ar;
             check(ar.openFile(zpath).has_value(), "ZIP：Archive 打开刚写的包");
             check(ar.entries().size() == 2, "ZIP：读回两个条目");
-            const mc263::zip::Entry* so = nullptr;
+            const mc264::zip::Entry* so = nullptr;
             for (const auto& e : ar.entries())
                 if (e.name == "natives/libtest.so") so = &e;
             check(so != nullptr, "ZIP：能找到 .so 条目");
@@ -729,23 +729,23 @@ broken = "not-a-color"
 
         // 损坏的包必须报错而不是崩溃
         { std::ofstream o(root / "zip" / "broken.zip"); o << "not a zip at all"; }
-        mc263::zip::Archive bad;
+        mc264::zip::Archive bad;
         check(!bad.openFile(root / "zip" / "broken.zip").has_value(), "ZIP：坏包返回错误");
     }
 
     // 19) P5：SHA1（已知向量 / hex 幂等 / 分块等价 / sha1Matches 语义）
     {
-        static_assert(!std::is_copy_constructible_v<mc263::dl::Sha1>,
+        static_assert(!std::is_copy_constructible_v<mc264::dl::Sha1>,
                       "Sha1 是流式状态，必须禁止拷贝");
         const std::string abc = "abc";
         const auto* abcp = reinterpret_cast<const std::uint8_t*>(abc.data());
-        mc263::dl::Sha1 s;
+        mc264::dl::Sha1 s;
         s.update(std::span<const std::uint8_t>(abcp, abc.size()));
         const std::string h1 = s.hex();
         check(h1 == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA1：\"abc\" 已知向量");
         check(s.hex() == h1, "SHA1：hex() 连调两次结果相同（旧版破坏状态）");
 
-        mc263::dl::Sha1 s2;
+        mc264::dl::Sha1 s2;
         for (std::size_t i = 0; i < abc.size(); ++i)
             s2.update(std::span<const std::uint8_t>(abcp + i, 1));
         check(s2.hex() == h1, "SHA1：逐字节 update 与一次性等价");
@@ -753,18 +753,18 @@ broken = "not-a-color"
         const fs::path shaFile = root / "sha" / "abc.bin";
         fs::create_directories(shaFile.parent_path(), ec);
         { std::ofstream o(shaFile, std::ios::binary); o << abc; }
-        auto ofRes = mc263::dl::Sha1::ofFile(shaFile);
+        auto ofRes = mc264::dl::Sha1::ofFile(shaFile);
         check(ofRes && *ofRes == h1, "SHA1：ofFile 与内存摘要一致");
 
-        auto okMatch = mc263::dl::sha1Matches(shaFile, h1);
+        auto okMatch = mc264::dl::sha1Matches(shaFile, h1);
         check(okMatch && *okMatch, "SHA1：sha1Matches 命中");
-        auto upper = mc263::dl::sha1Matches(shaFile, "A9993E364706816ABA3E25717850C26C9CD0D89D");
+        auto upper = mc264::dl::sha1Matches(shaFile, "A9993E364706816ABA3E25717850C26C9CD0D89D");
         check(upper && *upper, "SHA1：sha1Matches 大小写不敏感");
-        auto missMatch = mc263::dl::sha1Matches(shaFile, std::string(40, '0'));
+        auto missMatch = mc264::dl::sha1Matches(shaFile, std::string(40, '0'));
         check(missMatch && !*missMatch, "SHA1：sha1Matches 不匹配返回 false");
-        auto emptyExp = mc263::dl::sha1Matches(shaFile, "");
+        auto emptyExp = mc264::dl::sha1Matches(shaFile, "");
         check(emptyExp && *emptyExp, "SHA1：空期望值退化为存在性检查");
-        auto noFile = mc263::dl::sha1Matches(root / "sha" / "nope.bin", "");
+        auto noFile = mc264::dl::sha1Matches(root / "sha" / "nope.bin", "");
         check(noFile && !*noFile, "SHA1：文件不存在时存在性检查为 false");
     }
 
@@ -802,7 +802,7 @@ broken = "not-a-color"
               "Config：versionOptions 往返一致");
 
         // 键顺序必须是旧顺序（写回后 diff 稳定、旧版本也能读）
-        const std::string dumped = mc263::jsonDump(j, 0);
+        const std::string dumped = mc264::jsonDump(j, 0);
         const char* keys[] = {"version", "username", "javaPath", "mirror", "arch", "gameDir",
                               "autoMemory", "memoryMb", "minMemoryMb", "jobs", "fabric", "profile",
                               "language", "appliedLanguage", "gameDisplay", "themeSource",
@@ -816,7 +816,7 @@ broken = "not-a-color"
         }
         check(ordered, "Config：JSON 键顺序与旧版一致");
 
-        auto bad = mc263::parseJson(
+        auto bad = mc264::parseJson(
             R"({"themeSource":"neon","gameDisplay":"drm","memoryMb":64,"jobs":3})");
         const Config fixed = Config::fromJson(*bad);
         check(fixed.themeSource == "auto" && fixed.gameDisplay == "auto" && fixed.memoryMb == 256,
@@ -824,7 +824,7 @@ broken = "not-a-color"
         check(fixed.version == "26.3" && fixed.mirror == "official" && fixed.jobs == 3,
               "Config：缺字段走默认值");
 
-        auto extra = mc263::parseJson(R"({"username":"S","unknownKey":{"a":1},"memoryMb":"oops"})");
+        auto extra = mc264::parseJson(R"({"username":"S","unknownKey":{"a":1},"memoryMb":"oops"})");
         const Config keep = Config::fromJson(*extra);
         check(keep.username == "S" && keep.memoryMb == 4096,
               "Config：未知键忽略、类型不符不覆盖");

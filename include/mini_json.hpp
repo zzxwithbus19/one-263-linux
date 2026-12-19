@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-namespace mc263 {
+namespace mc264 {
 
 struct JValue {
     enum class T { Null, Bool, Number, String, Array, Object };
@@ -150,7 +150,7 @@ private:
                (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\n' || s_[p_] == '\r')) ++p_;
     }
     std::unexpected<std::string> fail(std::string msg) const {
-        return mc263::fail(std::move(msg) + " (offset " + std::to_string(p_) + ")");
+        return mc264::fail(std::move(msg) + " (offset " + std::to_string(p_) + ")");
     }
     bool digit() const { return p_ < s_.size() && s_[p_] >= '0' && s_[p_] <= '9'; }
     bool startsWith(std::string_view lit) const {
@@ -162,11 +162,11 @@ private:
         skip();
         if (p_ >= s_.size()) return fail("意外的结尾");
         const char c = s_[p_];
-        if (c == '{') { JValue out; if (auto r = object(out, depth); !r) return mc263::fail(r.error()); return out; }
-        if (c == '[') { JValue out; if (auto r = array(out, depth); !r) return mc263::fail(r.error()); return out; }
+        if (c == '{') { JValue out; if (auto r = object(out, depth); !r) return mc264::fail(r.error()); return out; }
+        if (c == '[') { JValue out; if (auto r = array(out, depth); !r) return mc264::fail(r.error()); return out; }
         if (c == '"') {
             std::string v;
-            if (auto r = string(v); !r) return mc263::fail(r.error());
+            if (auto r = string(v); !r) return mc264::fail(r.error());
             return JValue::stringV(std::move(v));
         }
         if (c == 't') { if (startsWith("true")) { p_ += 4; return JValue::booleanV(true); } return fail("无效字面量"); }
@@ -213,7 +213,7 @@ private:
             if (p_ >= s_.size() || s_[p_] != ':') return fail("object 缺少 ':'");
             ++p_;
             auto v = value(depth + 1);
-            if (!v) return mc263::fail(v.error());
+            if (!v) return mc264::fail(v.error());
             store(std::move(key), std::move(*v));
             skip();
             if (p_ < s_.size() && s_[p_] == ',') { ++p_; continue; }
@@ -229,7 +229,7 @@ private:
         if (p_ < s_.size() && s_[p_] == ']') { ++p_; return {}; }
         while (true) {
             auto v = value(depth + 1);
-            if (!v) return mc263::fail(v.error());
+            if (!v) return mc264::fail(v.error());
             out.push(std::move(*v));
             skip();
             if (p_ < s_.size() && s_[p_] == ',') { ++p_; continue; }
@@ -425,4 +425,4 @@ inline std::vector<std::string> jstrings(const JValue& o, std::string_view key) 
     return out;
 }
 
-} // namespace mc263
+} // namespace mc264

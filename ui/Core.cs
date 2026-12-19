@@ -2,12 +2,12 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 public sealed class CoreException(string message) : Exception(message);
 
 /// <summary>
-/// C++ 核心后端（build/mc263-core）的客户端：每条命令一个子进程，按行读 JSON。
+/// C++ 核心后端（build/mc264-core）的客户端：每条命令一个子进程，按行读 JSON。
 /// 这里不做任何 native 互操作；取消 = 杀进程树（连正在跑的 curl 一起）。
 /// </summary>
 public static class Core
@@ -19,22 +19,22 @@ public static class Core
     private static string FindBin()
     {
         var cands = new List<string>();
-        var env = Environment.GetEnvironmentVariable("MC263_CORE");
+        var env = Environment.GetEnvironmentVariable("MC264_CORE");
         if (!string.IsNullOrEmpty(env)) cands.Add(env);
         var baseDir = AppContext.BaseDirectory;
-        cands.Add(Path.Combine(baseDir, "mc263-core"));
-        cands.Add(Path.Combine(baseDir, "..", "mc263-core"));
+        cands.Add(Path.Combine(baseDir, "mc264-core"));
+        cands.Add(Path.Combine(baseDir, "..", "mc264-core"));
         // 开发态：ui/bin/Debug/net11.0/ → 仓库根/build/
-        cands.Add(Path.GetFullPath(Path.Combine(baseDir, "../../../../build/mc263-core")));
+        cands.Add(Path.GetFullPath(Path.Combine(baseDir, "../../../../build/mc264-core")));
         foreach (var c in cands)
             if (File.Exists(c) && IsExecutable(c)) return c;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "")
                      .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            var p = Path.Combine(dir, "mc263-core");
+            var p = Path.Combine(dir, "mc264-core");
             if (File.Exists(p) && IsExecutable(p)) return p;
         }
-        throw new CoreException("找不到 mc263-core：先在仓库根目录 make，或用 MC263_CORE=<路径> 指定。");
+        throw new CoreException("找不到 mc264-core：先在仓库根目录 make，或用 MC264_CORE=<路径> 指定。");
     }
 
     private static bool IsExecutable(string p)
@@ -103,7 +103,7 @@ public static class Core
             string tail;
             lock (err) tail = err.ToString();
             if (tail.Length > 1500) tail = tail[^1500..];
-            throw new CoreException($"mc263-core {args.FirstOrDefault()} 没有返回结果（exit {p.ExitCode}）\n{tail}");
+            throw new CoreException($"mc264-core {args.FirstOrDefault()} 没有返回结果（exit {p.ExitCode}）\n{tail}");
         }
         return result;
     }
