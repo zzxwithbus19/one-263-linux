@@ -23,7 +23,7 @@
 #include <system_error>
 #include <utility>
 
-namespace mc263 {
+namespace mc264 {
 
 // 无返回值：Status 成功时是 void，失败时带一条面向用户的中文消息
 using Status = std::expected<void, std::string>;
@@ -40,4 +40,4 @@ inline std::string ioError(std::string_view what, const std::error_code& ec) {
     return std::string(what) + ": " + ec.message();
 }
 
-} // namespace mc263
+} // namespace mc264

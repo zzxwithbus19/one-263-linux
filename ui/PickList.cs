@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>可选中的单列列表：一行一个 Border，点击高亮。</summary>
 public sealed class PickList : Border

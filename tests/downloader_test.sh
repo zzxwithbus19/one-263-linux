@@ -5,13 +5,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$ROOT/build/downloader-test"
-TMP="$(mktemp -d /tmp/mc263-dltest.XXXXXX)"
+TMP="$(mktemp -d /tmp/mc264-dltest.XXXXXX)"
 MOCK_PID=""
 MOCK_SLOW_PID=""
 cleanup() {
     [[ -n "${MOCK_PID:-}" ]] && kill "$MOCK_PID" 2>/dev/null || true
     [[ -n "${MOCK_SLOW_PID:-}" ]] && kill "$MOCK_SLOW_PID" 2>/dev/null || true
-    if [[ "${MC263_KEEP:-0}" == "1" ]]; then echo "保留临时目录: $TMP"; else rm -rf "$TMP"; fi
+    if [[ "${MC264_KEEP:-0}" == "1" ]]; then echo "保留临时目录: $TMP"; else rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
 

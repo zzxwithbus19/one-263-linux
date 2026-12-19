@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Avalonia.Media;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>
 /// 系统差异只在这一处：字体、打开文件 / 链接、发行版信息。

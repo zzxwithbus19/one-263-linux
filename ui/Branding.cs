@@ -4,16 +4,17 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>
 /// 顶栏的品牌位。
 /// 目前是占位：按用户要求先用系统里（和 fastfetch 同源的）发行版图标 + 名称顶着，
-/// 等正式品牌（名字 / 图标）定了再改这里；把 UseSystemBranding 改成 false 就回到内置的 mc263 四格标。
+/// 等正式品牌（名字 / 图标）定了再改这里；把 UseSystemBranding 改成 false 就回到内置的 mc264 四格标。
+/// macOS 不显示品牌位（MainWindow 里不调用），只给 Linux 发行版用。
 ///
 /// 图标本身是发行版包里的文件（Arch: filesystem / Debian: debconf / Fedora: fedora-logos），
 /// Fedora 最小化之类可能没有，所以找不到图时按 os-release 的 ANSI_COLOR 画一个同色的首字母标，
-/// 而不是掉回跟发行版无关的 mc263 标。
+/// 而不是掉回跟发行版无关的 mc264 标。
 /// </summary>
 public static class Branding
 {
@@ -21,7 +22,7 @@ public static class Branding
 
     private static bool _loaded;
     private static bool _hasOs;
-    private static string _name = "mc263";
+    private static string _name = "mc264";
     private static Color _accent = App.Accent;
     private static Bitmap? _icon;
 
@@ -34,54 +35,13 @@ public static class Branding
         if (!_hasOs)
             return Fallback(size);
 
-        Control mark = _icon is not null
-            ? Icon(_icon, size)
-            : Host.IsMac ? ArtMark(size) : InitialMark(size);
+        // macOS 不显示品牌位；万一被调用，也只给名称文本、不画图标
+        if (Host.IsMac)
+            return Look.Text(_name, 16, bold: true);
+
+        Control mark = _icon is not null ? Icon(_icon, size) : InitialMark(size);
         return Look.H(10, mark, Look.Text(_name, 16, bold: true));
     }
-
-    /// <summary>
-    /// macOS 用 fastfetch 的系统图标（config.jsonc 里 "type": "small" 打的就是这 7 行），
-    /// 原样搬过来按高度缩放，不重画 —— 形状一样才认得出是同一个标。
-    /// size 是整块高度，行高按行数均分。
-    /// </summary>
-    private static Control ArtMark(double size)
-    {
-        var lineHeight = size / MacArt.Length;
-        return new TextBlock
-        {
-            Text = string.Join('\n', MacArt),
-            FontFamily = Look.Mono,
-            FontSize = lineHeight * 0.95,
-            LineHeight = lineHeight,
-            Foreground = new SolidColorBrush(_accent),
-            TextWrapping = TextWrapping.NoWrap,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-    }
-
-    // fastfetch 的 macos 内置图（--logo-type builtin / auto，正常大小那版），17 行逐字符照抄；
-    // 前面那些空格是版式的一部分，别 trim
-    private static readonly string[] MacArt =
-    [
-        "                     ..'",
-        "                 ,xNMM.",
-        "               .OMMMMo",
-        "               lMM\"",
-        "     .;loddo:.  .olloddol;.",
-        "   cKMMMMMMMMMMNWMMMMMMMMMM0:",
-        " .KMMMMMMMMMMMMMMMMMMMMMMMWd.",
-        " XMMMMMMMMMMMMMMMMMMMMMMMX.",
-        ";MMMMMMMMMMMMMMMMMMMMMMMM:",
-        ":MMMMMMMMMMMMMMMMMMMMMMMM:",
-        ".MMMMMMMMMMMMMMMMMMMMMMMMX.",
-        " kMMMMMMMMMMMMMMMMMMMMMMMMWd.",
-        " 'XMMMMMMMMMMMMMMMMMMMMMMMMMMk",
-        "  'XMMMMMMMMMMMMMMMMMMMMMMMMK.",
-        "    kMMMMMMMMMMMMMMMMMMMMMMd",
-        "     ;KMMMMMMMWXXWMMMMMMMk.",
-        "       \"cooc*\"    \"*coo'\"",
-    ];
 
     private static Control Icon(Bitmap icon, double size) => new Image
     {
@@ -129,8 +89,8 @@ public static class Branding
             return;
         }
 
-        // MC263_OS_ROOT 只给测试用：指到别的发行版 rootfs（例如挂载的 Debian/Arch 根）
-        var root = Environment.GetEnvironmentVariable("MC263_OS_ROOT")?.TrimEnd('/') ?? "";
+        // MC264_OS_ROOT 只给测试用：指到别的发行版 rootfs（例如挂载的 Debian/Arch 根）
+        var root = Environment.GetEnvironmentVariable("MC264_OS_ROOT")?.TrimEnd('/') ?? "";
         var os = ReadOsRelease(root);
         if (os.Count == 0) return;
 
@@ -227,9 +187,9 @@ public static class Branding
         return map;
     }
 
-    // 连 os-release 都没有（或关掉占位）时的退路：原来的 mc263 四格标
+    // 连 os-release 都没有（或关掉占位）时的退路：原来的 mc264 四格标
     private static Control Fallback(double size) =>
-        Look.H(10, SquareLogo(size), Look.Text("mc263", 16, bold: true));
+        Look.H(10, SquareLogo(size), Look.Text("mc264", 16, bold: true));
 
     private static Control SquareLogo(double size)
     {

@@ -4,7 +4,7 @@
 #   bash packaging/make-repo-arch.sh                     # dist/arch/*.pkg.tar.zst → dist/arch/repo/
 #   bash packaging/make-repo-arch.sh <包目录> <仓库目录>
 #
-# 产物（mc263.db.tar.zst / mc263.files.tar.zst / *.pkg.tar.zst）可以整个丢到
+# 产物（mc264.db.tar.zst / mc264.files.tar.zst / *.pkg.tar.zst）可以整个丢到
 # GitHub Pages、nginx、对象存储……用户把它加成 pacman 源即可。
 # 仓库不签名：用户侧用 SigLevel = Optional TrustAll（片段会自动生成）。
 set -euo pipefail
@@ -25,15 +25,15 @@ pkgs=("$SRC"/*.pkg.tar.zst)
 
 mkdir -p "$DST"
 # 仓库目录每次重建：先清掉旧包与旧索引，避免把过期的 -debug / 旧版本一起发出去
-rm -f "$DST"/*.pkg.tar.zst "$DST"/mc263.db "$DST"/mc263.db.tar.zst "$DST"/mc263.files "$DST"/mc263.files.tar.zst
+rm -f "$DST"/*.pkg.tar.zst "$DST"/mc264.db "$DST"/mc264.db.tar.zst "$DST"/mc264.files "$DST"/mc264.files.tar.zst
 cp -f "${pkgs[@]}" "$DST/"
-( cd "$DST" && repo-add --quiet --remove mc263.db.tar.zst ./*.pkg.tar.zst )
+( cd "$DST" && repo-add --quiet --remove mc264.db.tar.zst ./*.pkg.tar.zst )
 
-cat > "$DST/mc263.conf" <<EOF
-# 自建 pacman 源（mc263）
+cat > "$DST/mc264.conf" <<EOF
+# 自建 pacman 源（mc264）
 # 用法：把下面三行追加到 /etc/pacman.conf，然后 sudo pacman -Sy
 # 托管到网上时把 Server 换成实际 URL（\$arch 保留，由 pacman 替换成 x86_64）
-[mc263]
+[mc264]
 SigLevel = Optional TrustAll
 Server = file://$DST/\$arch
 EOF
@@ -42,7 +42,7 @@ echo "==> 仓库目录: $DST"
 ls -lh "$DST" | sed 's/^/  /'
 echo
 echo "本机试用："
-echo "  sudo sh -c 'cat $DST/mc263.conf >> /etc/pacman.conf'"
-echo "  sudo pacman -Sy && sudo pacman -S mc263"
+echo "  sudo sh -c 'cat $DST/mc264.conf >> /etc/pacman.conf'"
+echo "  sudo pacman -Sy && sudo pacman -S mc264"
 echo
-echo "发布：把 $DST/ 整个目录上传到静态托管，再把 mc263.conf 里的 Server 换成对应 URL"
+echo "发布：把 $DST/ 整个目录上传到静态托管，再把 mc264.conf 里的 Server 换成对应 URL"

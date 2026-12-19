@@ -4,7 +4,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>资源下载页：Modrinth 搜索 Mod / 资源包 / 光影，选版本后安装（required 前置自动带上）。</summary>
 public sealed class ModrinthPage : UserControl, IRefreshable

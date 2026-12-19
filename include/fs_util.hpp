@@ -1,6 +1,6 @@
 // fs_util.hpp -- 文件系统小工具（C++26 / POSIX，header-only）
 //
-// 失败一律走 mc263::Status / Result<T>（见 result.hpp），不再用字符串出参传错误。
+// 失败一律走 mc264::Status / Result<T>（见 result.hpp），不再用字符串出参传错误。
 #pragma once
 
 #include "result.hpp"
@@ -20,7 +20,7 @@
 #include <unistd.h>
 #include <vector>
 
-namespace mc263 {
+namespace mc264 {
 namespace fsx {
 
 namespace fs = std::filesystem;
@@ -220,4 +220,4 @@ inline std::string joinForLog(const std::vector<std::string>& v) {
 }
 
 } // namespace fsx
-} // namespace mc263
+} // namespace mc264

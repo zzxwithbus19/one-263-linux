@@ -5,7 +5,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>下载游戏页：拉版本清单 → 选版本（可选加载器）→ 下载 / 安装，带进度与日志。</summary>
 public sealed class DownloadPage : UserControl, IRefreshable

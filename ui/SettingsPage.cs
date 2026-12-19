@@ -4,7 +4,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>支持页：启动器设置 + 兼容性检查 + 关于。</summary>
 public sealed class SettingsPage : UserControl, IRefreshable
@@ -87,7 +87,7 @@ public sealed class SettingsPage : UserControl, IRefreshable
         _javaPath.Text = Store.S(cfg, "javaPath");
         _jvmArgs.Text = string.Join(' ', (cfg["extraJvmArgs"] as JsonArray ?? []).Select(a => a?.ToString() ?? ""));
         _about.Text =
-            $"mc263 · C#（Avalonia）界面 + C++ 核心\n核心：{CorePath()}\n数据根：{Store.S(Store.Layout, "root")}\n" +
+            $"mc264 · C#（Avalonia）界面 + C++ 核心\n核心：{CorePath()}\n数据根：{Store.S(Store.Layout, "root")}\n" +
             $"运行时：.NET {Environment.Version} · {Store.S(Store.State, "arch")} · 物理 {Look.HumanSize(Store.N(Store.State, "memoryMb") * 1024 * 1024)}\n" +
             $"会话：{SessionNote()} · 下载源 {Store.S(cfg, "mirror", "official")}\n" +
             $"强调色：{App.AccentFrom}（#{App.Accent.R:X2}{App.Accent.G:X2}{App.Accent.B:X2}）";
@@ -97,7 +97,7 @@ public sealed class SettingsPage : UserControl, IRefreshable
     private static string CorePath()
     {
         try { return Core.Bin; }
-        catch (CoreException) { return "未找到 mc263-core（先 make，或 MC263_CORE=<路径>）"; }
+        catch (CoreException) { return "未找到 mc264-core（先 make，或 MC264_CORE=<路径>）"; }
     }
 
     /// <summary>会话一行：macOS 是 Quartz，Linux 才分 Wayland / X11。</summary>

@@ -4,7 +4,7 @@
 //   * 构建器写出的 game.zip 全部使用 STORED（不压缩），因此启动器不需要任何
 //     解压库，也不必链接 zlib —— 单文件 ELF 可以扔到任意 Linux 发行版上跑。
 //   * 构建器需要读取官方/Maven 下载的 jar（DEFLATE 压缩）来提取 .so 时，
-//     以 -DMC263_WITH_ZLIB 编译并链接 -lz，即可额外支持 method=8。
+//     以 -DMC264_WITH_ZLIB 编译并链接 -lz，即可额外支持 method=8。
 //   * 用 central directory 的 external attributes 高 16 位保存 unix 权限，
 //     解压后 chmod，保证内嵌 runtime/bin/java 可执行。
 //
@@ -29,11 +29,11 @@
 #include <utility>
 #include <vector>
 
-#ifdef MC263_WITH_ZLIB
+#ifdef MC264_WITH_ZLIB
 #include <zlib.h>
 #endif
 
-namespace mc263 {
+namespace mc264 {
 namespace zip {
 
 namespace fs = std::filesystem;
@@ -60,14 +60,14 @@ inline std::uint32_t crc32(const std::uint8_t* data, std::size_t len, std::uint3
 // 对整个文件（或文件中的一个区域）算 CRC32，流式读取，不占内存。
 [[nodiscard]] inline Result<std::uint32_t> crc32Region(FILE* f, std::uint64_t base,
                                                        std::uint64_t len) {
-    if (fseeko(f, static_cast<off_t>(base), SEEK_SET) != 0) return mc263::fail("seek 失败");
+    if (fseeko(f, static_cast<off_t>(base), SEEK_SET) != 0) return mc264::fail("seek 失败");
     std::uint32_t c = 0;
     std::vector<std::uint8_t> buf(1 << 20);
     std::uint64_t left = len;
     while (left > 0) {
         const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()));
         const std::size_t got = std::fread(buf.data(), 1, want, f);
-        if (got == 0) return mc263::fail("读取中断（payload 不完整？）");
+        if (got == 0) return mc264::fail("读取中断（payload 不完整？）");
         c = crc32(buf.data(), got, c);
         left -= got;
     }
@@ -121,7 +121,7 @@ public:
         std::error_code ec;
         fs::create_directories(path.parent_path(), ec);
         out_.open(path, std::ios::binary | std::ios::trunc);
-        if (!out_) return mc263::fail("无法创建 " + path.string());
+        if (!out_) return mc264::fail("无法创建 " + path.string());
         path_ = path;
         pos_ = 0;
         entries_.clear();
@@ -131,14 +131,14 @@ public:
     // 从磁盘文件添加一个条目（STORED）。arcName 必须是 / 分隔的相对路径。
     [[nodiscard]] Status addFile(std::string_view arcName, const fs::path& src, std::uint32_t unixMode) {
         std::ifstream in(src, std::ios::binary);
-        if (!in) return mc263::fail("无法读取 " + src.string());
+        if (!in) return mc264::fail("无法读取 " + src.string());
         in.seekg(0, std::ios::end);
         const std::streamoff sz = in.tellg();
         in.seekg(0);
-        if (sz < 0) return mc263::fail("无法获取大小 " + src.string());
+        if (sz < 0) return mc264::fail("无法获取大小 " + src.string());
         const auto size = static_cast<std::uint64_t>(sz);
         if (size > 0xFFFFFFFFull || pos_ > 0xFFFFFFFFull || entries_.size() >= 65535)
-            return mc263::fail("ZIP32 容量超限（单文件 >4GB / 条目 >65535），请拆分 payload");
+            return mc264::fail("ZIP32 容量超限（单文件 >4GB / 条目 >65535），请拆分 payload");
 
         // 边读边写并计算 CRC，避免把大文件读进内存
         std::vector<std::uint8_t> buf(1 << 20);
@@ -148,7 +148,7 @@ public:
             const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()));
             in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(want));
             const std::size_t got = static_cast<std::size_t>(in.gcount());
-            if (got == 0) return mc263::fail("读取中断 " + src.string());
+            if (got == 0) return mc264::fail("读取中断 " + src.string());
             crc = crc32(buf.data(), got, crc);
             left -= got;
         }
@@ -184,7 +184,7 @@ public:
             const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()));
             in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(want));
             const std::size_t got = static_cast<std::size_t>(in.gcount());
-            if (got == 0) return mc263::fail("二次读取中断 " + src.string());
+            if (got == 0) return mc264::fail("二次读取中断 " + src.string());
             out_.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(got));
             pos_ += got;
             left -= got;
@@ -199,7 +199,7 @@ public:
                                   std::span<const std::uint8_t> stored) {
         if (data.size() > 0xFFFFFFFFull || stored.size() > 0xFFFFFFFFull ||
             pos_ > 0xFFFFFFFFull || entries_.size() >= 65535)
-            return mc263::fail("ZIP32 容量超限（单文件 >4GB / 条目 >65535）");
+            return mc264::fail("ZIP32 容量超限（单文件 >4GB / 条目 >65535）");
         const std::uint32_t crc = crc32(data.data(), data.size());
         const auto [mtime, mdate] = dosDateTime();
         Entry e;
@@ -238,7 +238,7 @@ public:
         return addEntry(arcName, raw, unixMode, 0, raw);
     }
 
-#ifdef MC263_WITH_ZLIB
+#ifdef MC264_WITH_ZLIB
     // 重写 jar 时使用：DEFLATE 压缩，压缩反而变大时自动退回 STORED
     [[nodiscard]] Status addBytesDeflate(std::string_view arcName,
                                          std::span<const std::uint8_t> data,
@@ -254,7 +254,7 @@ public:
         z_stream zs{};
         if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8,
                          Z_DEFAULT_STRATEGY) != Z_OK)
-            return mc263::fail("deflateInit2 失败");
+            return mc264::fail("deflateInit2 失败");
         out.resize(deflateBound(&zs, static_cast<uLong>(in.size())));
         zs.next_in = const_cast<Bytef*>(in.data());
         zs.avail_in = static_cast<uInt>(in.size());
@@ -264,7 +264,7 @@ public:
         const uLong produced = zs.total_out;
         deflateEnd(&zs);
         if (rc != Z_STREAM_END)
-            return mc263::fail("raw deflate 压缩失败 (" + std::to_string(rc) + ")");
+            return mc264::fail("raw deflate 压缩失败 (" + std::to_string(rc) + ")");
         out.resize(static_cast<std::size_t>(produced));
         return {};
     }
@@ -296,7 +296,7 @@ public:
         }
         const std::uint64_t cdSize = pos_ - cdStart;
         if (cdSize > 0xFFFFFFFFull || cdStart > 0xFFFFFFFFull)
-            return mc263::fail("central directory 超出 ZIP32 范围");
+            return mc264::fail("central directory 超出 ZIP32 范围");
         put32(out_, 0x06054b50); // EOCD
         put16(out_, 0);
         put16(out_, 0);
@@ -307,7 +307,7 @@ public:
         put16(out_, 0);
         pos_ += 22;
         out_.flush();
-        if (!out_) return mc263::fail("写 ZIP 失败");
+        if (!out_) return mc264::fail("写 ZIP 失败");
         out_.close();
         return {};
     }
@@ -340,10 +340,10 @@ public:
 
     [[nodiscard]] Status openFile(const fs::path& path) {
         FILE* f = std::fopen(path.string().c_str(), "rb");
-        if (!f) return mc263::fail("无法打开 " + path.string());
-        if (fseeko(f, 0, SEEK_END) != 0) { std::fclose(f); return mc263::fail("seek 失败"); }
+        if (!f) return mc264::fail("无法打开 " + path.string());
+        if (fseeko(f, 0, SEEK_END) != 0) { std::fclose(f); return mc264::fail("seek 失败"); }
         const off_t sz = ftello(f);
-        if (sz < 0) { std::fclose(f); return mc263::fail("无法取大小"); }
+        if (sz < 0) { std::fclose(f); return mc264::fail("无法取大小"); }
         own_ = true;
         f_ = f;
         // 解析失败时自己关掉刚打开的句柄，保持“失败即已清理”的不变量
@@ -367,37 +367,37 @@ public:
 
     const std::vector<Entry>& entries() const { return entries_; }
 
-    // 解出单个条目到内存。method=8 需要 MC263_WITH_ZLIB。
+    // 解出单个条目到内存。method=8 需要 MC264_WITH_ZLIB。
     [[nodiscard]] Result<std::vector<std::uint8_t>> read(const Entry& e) const {
-        if (!f_) return mc263::fail("archive 未打开");
+        if (!f_) return mc264::fail("archive 未打开");
         if (fseeko(f_, static_cast<off_t>(base_ + e.localOff), SEEK_SET) != 0)
-            return mc263::fail("定位 local header 失败");
+            return mc264::fail("定位 local header 失败");
         std::uint8_t lh[30];
         if (std::fread(lh, 1, 30, f_) != 30 || get32(lh) != 0x04034b50)
-            return mc263::fail("local header 损坏: " + e.name);
+            return mc264::fail("local header 损坏: " + e.name);
         const std::uint16_t nameLen = get16(lh + 26), extraLen = get16(lh + 28);
         if (fseeko(f_, static_cast<off_t>(nameLen + extraLen), SEEK_CUR) != 0)
-            return mc263::fail("跳过文件名失败");
+            return mc264::fail("跳过文件名失败");
         std::vector<std::uint8_t> comp(static_cast<std::size_t>(e.csize));
         if (e.csize > 0 &&
             std::fread(comp.data(), 1, static_cast<std::size_t>(e.csize), f_) != e.csize)
-            return mc263::fail("读取压缩数据失败: " + e.name);
+            return mc264::fail("读取压缩数据失败: " + e.name);
 
         std::vector<std::uint8_t> out;
         if (e.method == 0) {
             out.assign(comp.begin(), comp.end());
         } else if (e.method == 8) {
-#ifdef MC263_WITH_ZLIB
+#ifdef MC264_WITH_ZLIB
             if (auto r = inflateRaw(comp, e.usize, out); !r)
-                return mc263::fail("解压 " + e.name + " 失败: " + r.error());
+                return mc264::fail("解压 " + e.name + " 失败: " + r.error());
 #else
-            return mc263::fail("该条目为 DEFLATE 压缩，但本程序未启用 zlib: " + e.name);
+            return mc264::fail("该条目为 DEFLATE 压缩，但本程序未启用 zlib: " + e.name);
 #endif
         } else {
-            return mc263::fail("不支持的 ZIP method " + std::to_string(e.method) + ": " + e.name);
+            return mc264::fail("不支持的 ZIP method " + std::to_string(e.method) + ": " + e.name);
         }
-        if (out.size() != e.usize) return mc263::fail("解压后大小不符: " + e.name);
-        if (crc32(out.data(), out.size()) != e.crc) return mc263::fail("CRC 校验失败: " + e.name);
+        if (out.size() != e.usize) return mc264::fail("解压后大小不符: " + e.name);
+        if (crc32(out.data(), out.size()) != e.crc) return mc264::fail("CRC 校验失败: " + e.name);
         return out;
     }
 
@@ -409,7 +409,7 @@ public:
         fs::create_directories(dest, ec);
         std::size_t done = 0;
         for (const Entry& e : entries_) {
-            if (!safeName(e.name)) return mc263::fail("zip 内含非法路径: " + e.name);
+            if (!safeName(e.name)) return mc264::fail("zip 内含非法路径: " + e.name);
             const fs::path target = dest / fs::path(e.name);
             if (!e.name.empty() && e.name.back() == '/') {
                 fs::create_directories(target, ec);
@@ -418,15 +418,15 @@ public:
             }
             fs::create_directories(target.parent_path(), ec);
             auto data = read(e);
-            if (!data) return mc263::fail(data.error());
+            if (!data) return mc264::fail(data.error());
             {
                 std::ofstream o(target, std::ios::binary | std::ios::trunc);
-                if (!o) return mc263::fail("无法写 " + target.string());
+                if (!o) return mc264::fail("无法写 " + target.string());
                 if (!data->empty())
                     o.write(reinterpret_cast<const char*>(data->data()),
                             static_cast<std::streamsize>(data->size()));
                 o.flush();
-                if (!o) return mc263::fail("写文件失败 " + target.string());
+                if (!o) return mc264::fail("写文件失败 " + target.string());
             }
             std::uint32_t mode = (e.unixMode & 0777);
             if (mode == 0) mode = 0644;
@@ -464,13 +464,13 @@ private:
         base_ = base;
         size_ = size;
         entries_.clear();
-        if (size < 22) return mc263::fail("ZIP 区域太小");
+        if (size < 22) return mc264::fail("ZIP 区域太小");
         const std::uint64_t scan = std::min<std::uint64_t>(size, 65557 + 22);
         const std::uint64_t start = size - scan;
         std::vector<std::uint8_t> tail(static_cast<std::size_t>(scan));
         if (fseeko(f_, static_cast<off_t>(base + start), SEEK_SET) != 0 ||
             std::fread(tail.data(), 1, tail.size(), f_) != tail.size())
-            return mc263::fail("读取 ZIP 尾部失败");
+            return mc264::fail("读取 ZIP 尾部失败");
         std::int64_t eocd = -1;
         for (std::int64_t i = static_cast<std::int64_t>(tail.size()) - 22; i >= 0; --i) {
             if (get32(tail.data() + i) == 0x06054b50 &&
@@ -479,23 +479,23 @@ private:
                 break;
             }
         }
-        if (eocd < 0) return mc263::fail("找不到 ZIP EOCD（payload 损坏或 trailer 偏移错误）");
+        if (eocd < 0) return mc264::fail("找不到 ZIP EOCD（payload 损坏或 trailer 偏移错误）");
         const std::uint8_t* p = tail.data() + eocd;
         const std::uint16_t total = get16(p + 10);
         const std::uint32_t cdSize = get32(p + 12);
         const std::uint32_t cdOff = get32(p + 16);
         if (total == 0xFFFF || cdSize == 0xFFFFFFFFu || cdOff == 0xFFFFFFFFu)
-            return mc263::fail("暂不支持 ZIP64");
+            return mc264::fail("暂不支持 ZIP64");
         if (static_cast<std::uint64_t>(cdOff) + cdSize > size)
-            return mc263::fail("central directory 越界");
+            return mc264::fail("central directory 越界");
         std::vector<std::uint8_t> cd(cdSize);
         if (cdSize > 0 && (fseeko(f_, static_cast<off_t>(base + cdOff), SEEK_SET) != 0 ||
                            std::fread(cd.data(), 1, cdSize, f_) != cdSize))
-            return mc263::fail("读取 central directory 失败");
+            return mc264::fail("读取 central directory 失败");
         std::size_t off = 0;
         for (std::uint16_t i = 0; i < total; ++i) {
             if (off + 46 > cd.size() || get32(cd.data() + off) != 0x02014b50)
-                return mc263::fail("central directory 条目损坏");
+                return mc264::fail("central directory 条目损坏");
             const std::uint8_t* q = cd.data() + off;
             Entry e;
             e.method = get16(q + 10);
@@ -506,7 +506,7 @@ private:
             e.unixMode = get32(q + 38) >> 16;
             e.localOff = get32(q + 42);
             if (off + 46 + nl + xl + cl > cd.size())
-                return mc263::fail("central directory 截断");
+                return mc264::fail("central directory 截断");
             e.name.assign(reinterpret_cast<const char*>(q + 46), nl);
             entries_.push_back(std::move(e));
             off += 46 + nl + xl + cl;
@@ -514,14 +514,14 @@ private:
         return {};
     }
 
-#ifdef MC263_WITH_ZLIB
+#ifdef MC264_WITH_ZLIB
     [[nodiscard]] static Status inflateRaw(std::span<const std::uint8_t> in,
                                            std::uint64_t expected,
                                            std::vector<std::uint8_t>& out) {
         out.assign(static_cast<std::size_t>(expected), 0);
         if (expected == 0) return {};
         z_stream zs{};
-        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return mc263::fail("inflateInit2 失败");
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return mc264::fail("inflateInit2 失败");
         zs.next_in = const_cast<Bytef*>(in.data());
         zs.avail_in = static_cast<uInt>(in.size());
         zs.next_out = out.data();
@@ -529,7 +529,7 @@ private:
         const int rc = inflate(&zs, Z_FINISH);
         inflateEnd(&zs);
         if (rc != Z_STREAM_END)
-            return mc263::fail("raw deflate 解压失败 (" + std::to_string(rc) + ")");
+            return mc264::fail("raw deflate 解压失败 (" + std::to_string(rc) + ")");
         return {};
     }
 #endif
@@ -541,4 +541,4 @@ private:
 };
 
 } // namespace zip
-} // namespace mc263
+} // namespace mc264

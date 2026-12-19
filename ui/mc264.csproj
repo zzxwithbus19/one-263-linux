@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    mc263 的界面层：C# + Avalonia 12，纯代码搭界面（不用 XAML）。
+    mc264 的界面层：C# + Avalonia 12，纯代码搭界面（不用 XAML）。
     界面只管显示和交互；下载 / 校验 / 启动参数 / Modrinth 全部交给同仓库的
-    C++ 核心（build/mc263-core，JSON 行协议），见 src/mc263_core.cpp。
+    C++ 核心（build/mc264-core，JSON 行协议），见 src/mc264_core.cpp。
     用法见仓库 README 的「运行 / 构建」一节。
   -->
   <PropertyGroup>
@@ -11,8 +11,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <RootNamespace>Mc263.Launcher</RootNamespace>
-    <AssemblyName>mc263</AssemblyName>
+    <RootNamespace>Mc264.Launcher</RootNamespace>
+    <AssemblyName>mc264</AssemblyName>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

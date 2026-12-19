@@ -7,9 +7,9 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
-/// <summary>启动游戏页：版本 / Java / 内存 / 显示方式 + 启动按钮 + 游戏日志。</summary>
+/// <summary>启动游戏页：版本 / Java / 内存 /（Linux 才有）显示方式 + 启动按钮 + 游戏日志。</summary>
 public sealed class LaunchPage : UserControl, IRefreshable
 {
     private readonly MainWindow _shell;
@@ -28,7 +28,7 @@ public sealed class LaunchPage : UserControl, IRefreshable
     private readonly TextBox _user = Look.Box("", "Player", null, 300);
     private readonly Button _launch = Look.Btn("启动游戏", () => { }, App.Accent);
     private readonly Button _stop = Look.Btn("结束游戏", () => { }, App.Red);
-    private readonly LogView _log = new("日志 · mc263");
+    private readonly LogView _log = new("日志 · mc264");
     private readonly TextBlock _state = Look.Text("就绪", 12, App.Accent, mono: true);
     private readonly TextBlock _javaNote = Look.Text("", 12, App.Ink2);
     private Process? _game;
@@ -58,12 +58,17 @@ public sealed class LaunchPage : UserControl, IRefreshable
 
     private void Build()
     {
-        var left = Look.V(12,
+        var cards = new List<Control>
+        {
             Card("版本", _version),
             Card("Java", Look.V(4, _java, _javaNote)),
             Card("内存", Look.V(6, _autoMem, Look.H(8, _mem, _memLabel))),
-            Card("显示方式", Look.V(8, _display, _user)),
-            Look.H(10, _launch, _stop, _state));
+        };
+        // Wayland / XWayland 是 Linux 的选项；macOS 上整块「显示方式」卡片不显示
+        if (Host.IsLinux)
+            cards.Add(Card("显示方式", Look.V(8, _display, _user)));
+        cards.Add(Look.H(10, _launch, _stop, _state));
+        var left = Look.V(12, cards.ToArray());
 
         var grid = new Grid
         {

@@ -57,12 +57,12 @@ def main():
 
     entries = [
         {
-            "file": os.path.join(ROOT, "src/mc263_qt.cpp"),
+            "file": os.path.join(ROOT, "src/mc264_qt.cpp"),
             "arguments": [cxx, *common, "-rdynamic", "-pthread", "-fPIC",
-                          *qt, os.path.join(ROOT, "src/mc263_qt.cpp"),
-                          "-o", os.path.join(ROOT, "build/mc263-qt")],
+                          *qt, os.path.join(ROOT, "src/mc264_qt.cpp"),
+                          "-o", os.path.join(ROOT, "build/mc264-qt")],
             "directory": ROOT,
-            "output": os.path.join(ROOT, "build/mc263-qt"),
+            "output": os.path.join(ROOT, "build/mc264-qt"),
         },
         {
             "file": os.path.join(ROOT, "tests/core_test.cpp"),

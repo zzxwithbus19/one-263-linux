@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""诊断 mc263-fetch 使用的下载端点（只读，不写文件）。
+"""诊断 mc264-fetch 使用的下载端点（只读，不写文件）。
 
 用法: python3 tests/probe_endpoints.py [--version 26.3]
 """
@@ -8,7 +8,7 @@ import json
 import sys
 import urllib.request
 
-UA = {"User-Agent": "mc263-fetch/1.0"}
+UA = {"User-Agent": "mc264-fetch/1.0"}
 
 
 def get(url, timeout=12, limit=8 * 1024 * 1024):

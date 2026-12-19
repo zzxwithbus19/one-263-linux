@@ -1,6 +1,6 @@
 // launcher_core.hpp -- HMCL 式启动器的纯 C++23 核心（不依赖 Qt，可独立单测）
 //
-// 目录形态：[appDir/mc263-qt ELF][appDir/minecraft/ 游戏目录][appDir/.mc263/ 配置]
+// 目录形态：[appDir/mc264-qt ELF][appDir/minecraft/ 游戏目录][appDir/.mc264/ 配置]
 // 职责：路径布局与守卫、配置读写、Java 探测、兼容性查验、启动命令拼装、下载命令拼装。
 // Qt 界面只负责展示与后台执行，全部逻辑在这里，便于离线测试。
 #pragma once
@@ -45,11 +45,11 @@
 #include <sys/sysctl.h>
 #endif
 
-namespace mc263::core {
+namespace mc264::core {
 
 namespace fs = std::filesystem;
-namespace fsx = mc263::fsx;
-using mc263::JValue;
+namespace fsx = mc264::fsx;
+using mc264::JValue;
 
 inline std::string detectArch() {
     struct utsname u{};
@@ -198,26 +198,26 @@ inline PlatformPick choosePlatform(const std::string& forced, bool waylandSessio
 struct Layout {
     fs::path appDir;        // ELF 所在目录
     fs::path gameDir;       // 游戏目录（默认 appDir/minecraft）
-    fs::path configDir;     // appDir/.mc263
+    fs::path configDir;     // appDir/.mc264
     fs::path configFile;    // configDir/config.json
     fs::path versionsDir, librariesDir, assetsDir, runtimeDir, modsDir, nativesDir;
-    mc263::safe::Policy policy;
+    mc264::safe::Policy policy;
 
     static Layout at(const fs::path& root, const std::string& gameDirOverride = "") {
         Layout l;
         l.appDir = root;
         // 应用目录本身就是可信沙箱根（用户要求游戏目录建在应用目录下）
-        std::string envRoot = fsx::env("MC263_SANDBOX_ROOT");
-        l.policy.sandboxRoot = envRoot.empty() ? l.appDir : mc263::safe::normalize(fs::path(envRoot));
-        l.policy.allowOutside = fsx::env("MC263_ALLOW_OUTSIDE") == "1";
+        std::string envRoot = fsx::env("MC264_SANDBOX_ROOT");
+        l.policy.sandboxRoot = envRoot.empty() ? l.appDir : mc264::safe::normalize(fs::path(envRoot));
+        l.policy.allowOutside = fsx::env("MC264_ALLOW_OUTSIDE") == "1";
         l.gameDir = gameDirOverride.empty()
                         ? l.appDir / "minecraft"
-                        : mc263::safe::normalize(fs::path(gameDirOverride));
+                        : mc264::safe::normalize(fs::path(gameDirOverride));
         // 用户在界面里自己选的游戏目录可能落在 ~ 下（沙箱根之外），显式选择就认它，
         // 但仍然拒绝 /etc、/usr 这类系统关键路径。
-        if (!gameDirOverride.empty() && !mc263::safe::isCritical(l.gameDir))
+        if (!gameDirOverride.empty() && !mc264::safe::isCritical(l.gameDir))
             l.policy.extraRoots.push_back(l.gameDir);
-        l.configDir = l.appDir / ".mc263";
+        l.configDir = l.appDir / ".mc264";
         l.configFile = l.configDir / "config.json";
         l.versionsDir = l.gameDir / "versions";
         l.librariesDir = l.gameDir / "libraries";
@@ -230,11 +230,11 @@ struct Layout {
     // exe 所在目录通常就是应用目录；若那里不可写（例如装进 /usr/bin），
     // 调用方应改用 XDG 数据目录，用 at() 指定 root。
     static Layout detect(const fs::path& exe, const std::string& gameDirOverride = "") {
-        return at(mc263::safe::normalize(exe).parent_path(), gameDirOverride);
+        return at(mc264::safe::normalize(exe).parent_path(), gameDirOverride);
     }
     [[nodiscard]] Status writable() const {
         for (const fs::path& p : {gameDir, configDir}) {
-            if (auto r = mc263::safe::checkWrite(p, policy); !r) return fail(r.error());
+            if (auto r = mc264::safe::checkWrite(p, policy); !r) return fail(r.error());
         }
         return {};
     }
@@ -309,14 +309,14 @@ struct Config {
     [[nodiscard]] Status load(const fs::path& p) {
         auto text = fsx::readText(p);
         if (!text) return fail(text.error());
-        auto j = mc263::parseJson(*text);
+        auto j = mc264::parseJson(*text);
         if (!j) return fail(j.error());
         *this = fromJson(*j);
         return {};
     }
     [[nodiscard]] Status save(const fs::path& p) const {
         if (auto r = fsx::makeDirs(p.parent_path()); !r) return r;
-        return fsx::writeText(p, mc263::jsonDump(toJson()));
+        return fsx::writeText(p, mc264::jsonDump(toJson()));
     }
     std::string xmxString() const { return "-Xmx" + std::to_string(memoryMb) + "M"; }
     std::string xmsString() const { return minMemoryMb > 0 ? "-Xms" + std::to_string(minMemoryMb) + "M" : ""; }
@@ -493,7 +493,7 @@ inline std::vector<GameDirInfo> scanGameDirs(const Layout& l, const std::string&
     if (existsDir(home / ".minecraft")) cands.push_back(home / ".minecraft");
     const std::string xdg = fsx::env("XDG_DATA_HOME");
     const fs::path xdgDir =
-        (xdg.empty() ? home / ".local" / "share" : fs::path(xdg)) / "mc263" / "minecraft";
+        (xdg.empty() ? home / ".local" / "share" : fs::path(xdg)) / "mc264" / "minecraft";
     if (existsDir(xdgDir)) cands.push_back(xdgDir);
 
     std::vector<fs::path> seen;
@@ -603,10 +603,10 @@ inline std::string loaderBase(const std::string& loader) {
 
 [[nodiscard]] inline Result<std::vector<LoaderVersion>> loaderVersions(std::string_view loader,
                                                                       const fs::path& cacheDir) {
-    auto text = mc263::dl::fetchText(loaderBase(std::string(loader)) + "/versions/loader", "",
+    auto text = mc264::dl::fetchText(loaderBase(std::string(loader)) + "/versions/loader", "",
                                      cacheDir, 25);
     if (!text) return fail(text.error());
-    auto j = mc263::parseJson(*text);
+    auto j = mc264::parseJson(*text);
     if (!j) return fail("解析加载器版本失败: " + j.error());
     if (!j->isArray()) return fail("加载器版本响应不是数组");
     std::vector<LoaderVersion> out;
@@ -648,17 +648,17 @@ inline std::string mavenPath(const std::string& coord) {
     if (!fsx::isFile(vanilla))
         return fail("先下载原版 " + baseVersion + "（要用它的 json 作基底）");
     const std::string base = loaderBase(std::string(loader));
-    auto profText = mc263::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer +
+    auto profText = mc264::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer +
                                             "/profile/json", "", l.configDir / "cache", 30);
     if (!profText) return fail(profText.error());
-    auto profRes = mc263::parseJson(*profText);
+    auto profRes = mc264::parseJson(*profText);
     if (!profRes) return fail("profile json 解析失败: " + profRes.error());
     JValue prof = std::move(*profRes);
 
     auto baseRes = fsx::readText(vanilla);
     if (!baseRes) return fail(baseRes.error());
     std::string baseText = std::move(*baseRes);
-    auto jsonRes = mc263::parseJson(baseText);
+    auto jsonRes = mc264::parseJson(baseText);
     if (!jsonRes) return fail("原版 json 解析失败: " + jsonRes.error());
     JValue json = std::move(*jsonRes);
 
@@ -671,7 +671,7 @@ inline std::string mavenPath(const std::string& coord) {
     if (const JValue* vl = json.find("libraries"); vl && vl->isArray())
         for (const JValue& x : vl->array()) libs.push(x);
 
-    std::vector<mc263::dl::Task> tasks;
+    std::vector<mc264::dl::Task> tasks;
     if (const JValue* pl = prof.find("libraries"); pl && pl->isArray()) {
         for (const JValue& lib : pl->array()) {
             const JValue* nm = lib.find("name");
@@ -693,7 +693,7 @@ inline std::string mavenPath(const std::string& coord) {
             entry.set("downloads", dl);
             libs.push(entry);
 
-            tasks.push_back(mc263::dl::Task{url, l.librariesDir / path, "", 0644, path});
+            tasks.push_back(mc264::dl::Task{url, l.librariesDir / path, "", 0644, path});
         }
     }
     json.set("libraries", libs);
@@ -701,10 +701,10 @@ inline std::string mavenPath(const std::string& coord) {
     // 写入版本目录
     const fs::path dir = l.versionsDir / dirName;
     if (auto r = fsx::makeDirs(dir); !r) return r;
-    if (auto r = fsx::writeText(dir / (dirName + ".json"), mc263::jsonDump(json)); !r) return r;
+    if (auto r = fsx::writeText(dir / (dirName + ".json"), mc264::jsonDump(json)); !r) return r;
 
     if (note) note("下载加载器依赖 " + std::to_string(tasks.size()) + " 个");
-    const auto run = mc263::dl::runTasks(tasks, "", 8, 180, true);
+    const auto run = mc264::dl::runTasks(tasks, "", 8, 180, true);
     if (!run.failures.empty())
         return fail("有 " + std::to_string(run.failures.size()) + " 个依赖下载失败，例如 " +
                     run.failures.front());
@@ -722,7 +722,7 @@ inline std::string installedLoaderVersion(const Layout& l, const std::string& ga
     if (dirName.find('+') == std::string::npos) dirName += "+" + loader;
     auto text = fsx::readText(l.versionJson(dirName));
     if (!text || text->empty()) return {};
-    auto jr = mc263::parseJson(*text);
+    auto jr = mc264::parseJson(*text);
     if (!jr) return {};
     const JValue& j = *jr;
     std::string prefix = "net.fabricmc:fabric-loader:";
@@ -879,7 +879,7 @@ inline int requiredJavaMajor(const Layout& l, const std::string& version) {
     const int guess = javaMajorForVersionName(version);
     auto text = fsx::readText(l.versionJson(version));
     if (!text) return guess;
-    auto jr = mc263::parseJson(*text);
+    auto jr = mc264::parseJson(*text);
     if (!jr) return guess;
     const JValue* jv = jr->find("javaVersion");
     const JValue* jm = jv ? jv->find("majorVersion") : nullptr;
@@ -969,7 +969,7 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     fs::path vj = l.versionJson(vid);
     auto textRes = fsx::readText(vj);
     if (!textRes) { m.error = "缺少版本 json: " + vj.string(); return m; }
-    auto parsed = mc263::parseJson(*textRes);
+    auto parsed = mc264::parseJson(*textRes);
     if (!parsed) { m.error = "版本 json 解析失败: " + parsed.error(); return m; }
     m.json = std::move(*parsed);
     const JValue* id = m.json.find("id");
@@ -1106,7 +1106,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
 [[nodiscard]] inline Result<std::vector<std::string>> neoForgeVersions(
     const std::string& mcVersion, const std::string& mirror, const fs::path& cacheDir) {
     const std::string url = neoForgeMaven(mirror) + "net/neoforged/neoforge/maven-metadata.xml";
-    auto text = mc263::dl::fetchText(url, mirror, cacheDir, 45);
+    auto text = mc264::dl::fetchText(url, mirror, cacheDir, 45);
     if (!text) return fail("获取 NeoForge 版本清单失败: " + text.error());
     std::vector<std::string> all;
     const std::string open = "<version>", close = "</version>";
@@ -1208,7 +1208,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
 [[nodiscard]] inline Status addMinecraftDistAttributes(const fs::path& jar, std::string_view dist) {
     {
         // 已经补过就跳过（重装/校验时别每次重写 39MB 的 jar）
-        mc263::zip::Archive probe;
+        mc264::zip::Archive probe;
         if (auto r = probe.openFile(jar); r) {
             for (const auto& e : probe.entries())
                 if (e.name == "META-INF/MANIFEST.MF") {
@@ -1220,11 +1220,11 @@ inline int compareVersions(const std::string& a, const std::string& b) {
                 }
         }
     }
-    mc263::zip::Archive ar;
+    mc264::zip::Archive ar;
     if (auto r = ar.openFile(jar); !r) return fail("打开 " + jar.string() + " 失败: " + r.error());
     fs::path tmp = jar;
     tmp += ".rewrite";
-    mc263::zip::Writer w;
+    mc264::zip::Writer w;
     if (auto r = w.open(tmp); !r) return r;
 
     bool seenManifest = false;
@@ -1245,7 +1245,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
                 }
             }
         }
-#ifdef MC263_WITH_ZLIB
+#ifdef MC264_WITH_ZLIB
         const auto raw = std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
         if (auto r = w.addBytesDeflate(e.name, raw, e.unixMode); !r) return r;
@@ -1279,7 +1279,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
     if (!fsx::isFile(vanillaPath)) return fail("先下载原版 " + mc + "（NeoForge 要用它的 json 作基底）");
     auto vanillaText = fsx::readText(vanillaPath);
     if (!vanillaText) return fail(vanillaText.error());
-    auto vanillaRes = mc263::parseJson(*vanillaText);
+    auto vanillaRes = mc264::parseJson(*vanillaText);
     if (!vanillaRes) return fail("原版 json 解析失败: " + vanillaRes.error());
 
     const fs::path cache = l.configDir / "cache";
@@ -1289,12 +1289,12 @@ inline int compareVersions(const std::string& a, const std::string& b) {
         const std::string url = neoForgeMaven(c.mirror) + "net/neoforged/neoforge/" + ver +
                                 "/neoforge-" + ver + "-installer.jar";
         if (note) note("下载 NeoForge 安装器 " + ver);
-        auto one = mc263::dl::fetchOne({url, installer, "", 0644, "neoforge-installer.jar"}, c.mirror, 300, false);
+        auto one = mc264::dl::fetchOne({url, installer, "", 0644, "neoforge-installer.jar"}, c.mirror, 300, false);
         if (!one) return fail("下载 NeoForge 安装器失败: " + one.error().message);
     }
 
     // 1) 从安装器里取 version.json / install_profile.json / client.lzma
-    mc263::zip::Archive ar;
+    mc264::zip::Archive ar;
     if (auto r = ar.openFile(installer); !r) return fail("打不开 NeoForge 安装器: " + r.error());
     auto readEntry = [&](std::string_view name) -> Result<std::string> {
         for (const auto& e : ar.entries())
@@ -1324,10 +1324,10 @@ inline int compareVersions(const std::string& a, const std::string& b) {
     }
     ar.close();
 
-    auto profRes = mc263::parseJson(*versionText);
+    auto profRes = mc264::parseJson(*versionText);
     if (!profRes) return fail("NeoForge version.json 解析失败: " + profRes.error());
     const JValue& prof = *profRes;
-    auto ipRes = mc263::parseJson(*profileText);
+    auto ipRes = mc264::parseJson(*profileText);
     if (!ipRes) return fail("NeoForge install_profile.json 解析失败: " + ipRes.error());
     const JValue& ip = *ipRes;
 
@@ -1360,7 +1360,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
         const JValue* sha = art ? art->find("sha1") : nullptr;
         if (!url || !url->isString()) return fail(std::string("库缺少下载地址: ") + what);
         if (note) note(std::string("下载 ") + what);
-        auto one = mc263::dl::fetchOne({url->str(), *dest, sha ? sha->str() : "", 0644, what}, c.mirror, 300, false);
+        auto one = mc264::dl::fetchOne({url->str(), *dest, sha ? sha->str() : "", 0644, what}, c.mirror, 300, false);
         if (!one) return fail(std::string("下载 ") + what + " 失败: " + one.error().message);
         return {};
     };
@@ -1453,11 +1453,11 @@ inline int compareVersions(const std::string& a, const std::string& b) {
     const fs::path dir = l.versionsDir / dirName;
     if (auto r = fsx::makeDirs(dir); !r) return fail(r.error());
     const fs::path target = dir / (dirName + ".json");
-    if (auto r = fsx::writeText(target, mc263::jsonDump(out)); !r) return fail(r.error());
+    if (auto r = fsx::writeText(target, mc264::jsonDump(out)); !r) return fail(r.error());
 
     // 6) 加载器的库不归 downloadAll 管（它只按原版 json 下 jar/libraries/assets/runtime），
     //    这里和 installLoader 一样自己下；已存在的按 SHA1 跳过。
-    std::vector<mc263::dl::Task> tasks;
+    std::vector<mc264::dl::Task> tasks;
     for (const JValue& lib : libs.array()) {
         const JValue* d = lib.find("downloads");
         const JValue* art = d ? d->find("artifact") : nullptr;
@@ -1470,7 +1470,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
                          path->str()});
     }
     if (note) note("下载 NeoForge 依赖 " + std::to_string(tasks.size()) + " 个");
-    const auto run = mc263::dl::runTasks(tasks, c.mirror, 8, 300, true);
+    const auto run = mc264::dl::runTasks(tasks, c.mirror, 8, 300, true);
     if (!run.failures.empty())
         return fail("有 " + std::to_string(run.failures.size()) +
                     " 个 NeoForge 依赖下载失败，例如 " + run.failures.front());
@@ -1590,7 +1590,7 @@ struct LaunchPlan {
     if (auto r = fsx::makeDirs(dir); !r) return r;
     for (const auto& jar : jars) {
         if (!fsx::isFile(jar)) continue;
-        mc263::zip::Archive ar;
+        mc264::zip::Archive ar;
         if (!ar.openFile(jar)) continue;   // 打不开的 jar 跳过（natives 不是必需件）
         for (const auto& e : ar.entries()) {
             const std::string& name = e.name;
@@ -1656,7 +1656,7 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         {"auth_session", "0"},
         {"user_type", "legacy"},
         {"version_type", "release"},
-        {"launcher_name", "mc263"},
+        {"launcher_name", "mc264"},
         {"launcher_version", "26.3"},
         {"user_properties", "{}"},
         {"game_assets", (l.assetsDir / "virtual" / "legacy").string()},
@@ -1734,10 +1734,10 @@ struct DownloadResult {
                                                                     const fs::path& cacheDir,
                                                                     bool snapshots,
                                                                     std::size_t limit) {
-    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    auto text = mc264::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                                      std::string(mirror), cacheDir, 30);
     if (!text) return fail(text.error());
-    auto jr = mc263::parseJson(*text);
+    auto jr = mc264::parseJson(*text);
     if (!jr) return fail(jr.error());
     std::vector<std::string> out;
     const JValue* vs = jr->find("versions");
@@ -1759,10 +1759,10 @@ struct DownloadResult {
 
 [[nodiscard]] inline Result<std::string> latestSnapshot(std::string_view mirror,
                                                        const fs::path& cacheDir) {
-    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    auto text = mc264::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                                      std::string(mirror), cacheDir, 30);
     if (!text) return fail(text.error());
-    auto jr = mc263::parseJson(*text);
+    auto jr = mc264::parseJson(*text);
     if (!jr) return fail(jr.error());
     const JValue* latest = jr->find("latest");
     const JValue* snap = latest ? latest->find("snapshot") : nullptr;
@@ -1773,10 +1773,10 @@ struct DownloadResult {
 // 版本/资源清单只下载一次；解析失败就把错误原样带出。
 [[nodiscard]] inline Result<JValue> fetchManifest(std::string_view mirror, const fs::path& cache,
                                                   std::stop_token stop = {}) {
-    auto text = mc263::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    auto text = mc264::dl::fetchText("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
                                      std::string(mirror), cache, 60, stop);
     if (!text) return fail(text.error());
-    return mc263::parseJson(*text);
+    return mc264::parseJson(*text);
 }
 
 inline std::string baseGameVersion(std::string v) {
@@ -1813,22 +1813,22 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = result.cancelled ? "已取消" : std::to_string(result.failed) + " 个文件下载失败";
         return result;
     };
-    auto run = [&](const char* stage, std::vector<mc263::dl::Task>& tasks,
+    auto run = [&](const char* stage, std::vector<mc264::dl::Task>& tasks,
                    bool onlyMissing) -> size_t {
         if (tasks.empty()) return 0;
-        auto cb = [&](const mc263::dl::TaskProgress& p) {
+        auto cb = [&](const mc264::dl::TaskProgress& p) {
             if (p.note == "cached") cached.fetch_add(1);
             else if (p.ok) downloaded.fetch_add(1);
             if (onProgress) onProgress({stage, p.label, p.note, p.done, p.total, p.ok});
         };
-        const auto outcome = mc263::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing, cb, stop);
+        const auto outcome = mc264::dl::runTasks(tasks, c.mirror, jobs, 300, onlyMissing, cb, stop);
         if (outcome.cancelled || isCancelled()) cancelHit = true;
         failed.fetch_add(outcome.failed);
         return outcome.failed;
     };
 
     // 任务构造：install 与 verify 共用，避免两套路径规则漂移。
-    auto addJar = [&](std::vector<mc263::dl::Task>& tasks, const JValue& vj,
+    auto addJar = [&](std::vector<mc264::dl::Task>& tasks, const JValue& vj,
                       const std::string& wanted, bool include) {
         if (!include) return;
         const JValue* dls = vj.find("downloads");
@@ -1839,7 +1839,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         if (u) tasks.push_back({u->str(), l.versionJar(wanted), s ? s->str() : "",
                                 0644, wanted + ".jar"});
     };
-    auto addLibraries = [&](std::vector<mc263::dl::Task>& tasks, const JValue& vj,
+    auto addLibraries = [&](std::vector<mc264::dl::Task>& tasks, const JValue& vj,
                             bool include) {
         if (!include) return;
         const std::vector<std::string> keys = c.arch == "aarch64"
@@ -1870,7 +1870,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             }
         }
     };
-    auto addAssets = [&](std::vector<mc263::dl::Task>& tasks, const JValue& idx,
+    auto addAssets = [&](std::vector<mc264::dl::Task>& tasks, const JValue& idx,
                          size_t limit) {
         const JValue* objs = idx.find("objects");
         if (!objs || !objs->isObject()) return;
@@ -1893,14 +1893,14 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = "本地没有 " + wanted + " 的版本 json，先下载这个版本再校验";
             return finish();
         }
-        auto vjRes = mc263::parseJson(*vtextRes);
+        auto vjRes = mc264::parseJson(*vtextRes);
         if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
         JValue vj = std::move(*vjRes);
         const JValue* aid = vj.find("assetIndex");
         const std::string assetId = aid && aid->find("id") ? aid->find("id")->str() : wanted;
         const fs::path idxPath = l.assetsDir / "indexes" / (assetId + ".json");
 
-        std::vector<mc263::dl::Task> baseTasks;
+        std::vector<mc264::dl::Task> baseTasks;
         addJar(baseTasks, vj, wanted, want("jar"));
         addLibraries(baseTasks, vj, want("libraries"));
         if (want("assets") && aid) {
@@ -1909,9 +1909,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             if (u) baseTasks.push_back({u->str(), idxPath, s ? s->str() : "",
                                         0644, assetId + ".json"});
         }
-        auto verifyPhase = [&](const char* stage, std::vector<mc263::dl::Task>& tasks) {
+        auto verifyPhase = [&](const char* stage, std::vector<mc264::dl::Task>& tasks) {
             if (tasks.empty()) return;
-            auto pr = mc263::dl::probeTasks(tasks, jobs, stop,
+            auto pr = mc264::dl::probeTasks(tasks, jobs, stop,
                 [&](size_t checked, size_t total, size_t bad) {
                     emit(stage, "校验 " + std::to_string(checked) + "/" + std::to_string(total) +
                                     "，异常 " + std::to_string(bad), true, "");
@@ -1929,10 +1929,10 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         if (want("assets") && aid && fsx::isFile(idxPath)) {
             auto idxRes = fsx::readText(idxPath);
             if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
-            auto idxParsed = mc263::parseJson(*idxRes);
+            auto idxParsed = mc264::parseJson(*idxRes);
             if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
             JValue idx = std::move(*idxParsed);
-            std::vector<mc263::dl::Task> objects;
+            std::vector<mc264::dl::Task> objects;
             addAssets(objects, idx, opt.limit);
             verifyPhase("assets", objects);
         } else if (want("assets") && aid) {
@@ -1974,7 +1974,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     const JValue* vurl = entry->find("url");
     const JValue* vsha = entry->find("sha1");
     if (!vurl) { result.error = "版本清单缺少 " + wanted + " 的下载地址"; return finish(); }
-    std::vector<mc263::dl::Task> metaTasks;
+    std::vector<mc264::dl::Task> metaTasks;
     metaTasks.push_back({vurl->str(), l.versionJson(wanted), vsha ? vsha->str() : "",
                          0644, wanted + ".json"});
     if (run("version", metaTasks, true) > 0 || cancelHit) {
@@ -1984,7 +1984,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
 
     auto vtextRes = fsx::readText(l.versionJson(wanted));
     if (!vtextRes) { result.error = "版本 json 读取失败: " + vtextRes.error(); return finish(); }
-    auto vjRes = mc263::parseJson(*vtextRes);
+    auto vjRes = mc264::parseJson(*vtextRes);
     if (!vjRes) { result.error = "版本 json 解析失败: " + vjRes.error(); return finish(); }
     JValue vj = std::move(*vjRes);
     const JValue* aid = vj.find("assetIndex");
@@ -1992,7 +1992,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     emit("version", "已解析版本 " + wanted + " / assetIndex " + assetId, true, "");
 
     // 2) 客户端 jar + libraries（含 natives-linux）
-    std::vector<mc263::dl::Task> libTasks;
+    std::vector<mc264::dl::Task> libTasks;
     addJar(libTasks, vj, wanted, want("jar"));
     addLibraries(libTasks, vj, want("libraries"));
     run("libraries", libTasks, true);
@@ -2003,7 +2003,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         const JValue* iu = aid->find("url");
         const JValue* ish = aid->find("sha1");
         fs::path idxPath = l.assetsDir / "indexes" / (assetId + ".json");
-        std::vector<mc263::dl::Task> idxTasks;
+        std::vector<mc264::dl::Task> idxTasks;
         if (iu) idxTasks.push_back({iu->str(), idxPath, ish ? ish->str() : "",
                                     0644, assetId + ".json"});
         if (run("asset-index", idxTasks, true) > 0 || cancelHit) {
@@ -2012,10 +2012,10 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         }
         auto idxRes = fsx::readText(idxPath);
         if (!idxRes) { result.error = "asset index 解析失败: " + idxRes.error(); return finish(); }
-        auto idxParsed = mc263::parseJson(*idxRes);
+        auto idxParsed = mc264::parseJson(*idxRes);
         if (!idxParsed) { result.error = "asset index 解析失败: " + idxParsed.error(); return finish(); }
         JValue idx = std::move(*idxParsed);
-        std::vector<mc263::dl::Task> tasks;
+        std::vector<mc264::dl::Task> tasks;
         addAssets(tasks, idx, opt.limit);
         run("assets", tasks, true);
         if (cancelHit) return finish();
@@ -2034,7 +2034,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     rtKey = c.arch == "aarch64" ? "" : "linux";
 #endif
     if (want("runtime") && !rtKey.empty()) {
-        auto rtText = mc263::dl::fetchText(
+        auto rtText = mc264::dl::fetchText(
             "https://launchermeta.mojang.com/v1/products/java-runtime/"
             "2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json", c.mirror, cache, 60, stop);
         if (!rtText) {
@@ -2042,7 +2042,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             result.error = "JRE 清单下载失败: " + rtText.error();
             return finish();
         }
-        auto rtRes = mc263::parseJson(*rtText);
+        auto rtRes = mc264::parseJson(*rtText);
         if (!rtRes) { result.error = "JRE 清单解析失败: " + rtRes.error(); return finish(); }
         JValue rt = std::move(*rtRes);
         const JValue* jv = vj.find("javaVersion");
@@ -2055,18 +2055,18 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
         const JValue* mf = first ? first->find("manifest") : nullptr;
         const JValue* murl = mf ? mf->find("url") : nullptr;
         if (!murl) { result.error = "找不到 " + component + " 的运行时清单"; return finish(); }
-        auto mfText = mc263::dl::fetchText(murl->str(), c.mirror, cache, 60, stop);
+        auto mfText = mc264::dl::fetchText(murl->str(), c.mirror, cache, 60, stop);
         if (!mfText) {
             if (stop.stop_requested()) cancelHit = true;
             result.error = "运行时文件清单下载失败: " + mfText.error();
             return finish();
         }
-        auto filesRes = mc263::parseJson(*mfText);
+        auto filesRes = mc264::parseJson(*mfText);
         if (!filesRes) { result.error = "运行时文件清单解析失败: " + filesRes.error(); return finish(); }
         JValue files = std::move(*filesRes);
         const JValue* fobj = files.find("files");
         fs::path rtRoot = l.runtimeDir / component;
-        std::vector<mc263::dl::Task> tasks;
+        std::vector<mc264::dl::Task> tasks;
         if (fobj && fobj->isObject()) {
             for (const auto& kv : fobj->object()) {
                 const JValue* type = kv.second.find("type");
@@ -2144,7 +2144,7 @@ inline std::vector<LocalEntry> listEntries(const fs::path& dir) {
     if (auto r = fsx::makeDirs(noteDir); !r) return fail(r.error());
     std::string safe;
     for (char c : tag) safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '-');
-    if (safe.empty()) safe = "mc263";
+    if (safe.empty()) safe = "mc264";
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
     localtime_r(&t, &tmv);
@@ -2357,7 +2357,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
                                 : "(未知)";
 
     std::ostringstream out;
-    out << "mc263 崩溃摘要\n"
+    out << "mc264 崩溃摘要\n"
         << "时间   : " << when << "\n"
         << "版本   : " << versionTag << "\n"
         << "退出码 : " << exitCode << "\n"
@@ -2400,7 +2400,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
         safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')
                            ? c
                            : '-');
-    if (safe.empty()) safe = "mc263";
+    if (safe.empty()) safe = "mc264";
     char stamp[32];
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
     const fs::path outPath = noteDir / ("crash-" + safe + "-" + stamp + ".txt");
@@ -2548,10 +2548,10 @@ inline M3Palette parseM3Palette(const std::string& text, const std::string& path
     return p;
 }
 
-// 找色板的顺序：MC263_PALETTE 覆盖 → nyxuri 缓存 → noctalia 缓存 → noctalia 配置目录
+// 找色板的顺序：MC264_PALETTE 覆盖 → nyxuri 缓存 → noctalia 缓存 → noctalia 配置目录
 inline std::vector<std::string> paletteCandidates() {
     std::vector<std::string> out;
-    const std::string forced = fsx::env("MC263_PALETTE");
+    const std::string forced = fsx::env("MC264_PALETTE");
     if (!forced.empty()) out.push_back(forced);
     std::string cache = fsx::env("XDG_CACHE_HOME");
     if (cache.empty()) cache = fsx::home() + "/.cache";
@@ -2590,4 +2590,4 @@ inline bool isNiriSession() {
     return d.find("niri") != std::string::npos;
 }
 
-} // namespace mc263::core
+} // namespace mc264::core

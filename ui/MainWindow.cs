@@ -4,7 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>主窗口：顶栏七个页面 + 内容区 + 底栏状态。页面按需创建并缓存。</summary>
 public sealed class MainWindow : Window
@@ -19,7 +19,7 @@ public sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "mc263";
+        Title = "mc264";
         Width = 1120;
         Height = 740;
         MinWidth = 980;
@@ -30,22 +30,25 @@ public sealed class MainWindow : Window
 
         var root = new Grid
         {
-            // 顶栏高度：Linux 56 够放 PNG 图标；macOS 的品牌位是 17 行 ASCII，
-            // 56px 只剩 3.3px 一行要糊成条纹，加高到 72 才立得住
-            RowDefinitions = new RowDefinitions(Host.IsMac ? "72,*,30" : "56,*,30"),
+            // 顶栏高度：Linux 56 够放 PNG 图标；macOS 只剩系统名称文字（图标已去掉），同样 56
+            RowDefinitions = new RowDefinitions("56,*,30"),
             Background = new SolidColorBrush(App.Paper),
         };
 
         // ---- 顶栏 ----
         var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        // 占位品牌：系统发行版图标 + 名称（见 Branding.cs）。
-        // macOS 那个是 7 行 ASCII，得给足高度才看得出形状
-        var left = Look.H(10, Branding.Mark(Host.IsMac ? 64 : 24));
-        left.Margin = new Thickness(20, 0, 24, 0);
-        left.VerticalAlignment = VerticalAlignment.Center;
-        bar.Children.Add(left);
+        // 占位品牌：Linux 显示发行版图标 + 名称（见 Branding.cs）；macOS 不显示品牌位
+        if (!Host.IsMac)
+        {
+            var left = Look.H(10, Branding.Mark(24));
+            left.Margin = new Thickness(20, 0, 24, 0);
+            left.VerticalAlignment = VerticalAlignment.Center;
+            bar.Children.Add(left);
+        }
 
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        // macOS 没有品牌位，页签自己留左边距，跟内容区左边对齐
+        tabs.Margin = new Thickness(Host.IsMac ? 20 : 0, 0, 0, 0);
         _tabs = new Border[Pages.Length];
         for (var i = 0; i < Pages.Length; i++)
         {

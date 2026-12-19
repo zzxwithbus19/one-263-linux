@@ -2,13 +2,13 @@
 # 出 Debian / Ubuntu 的 .deb（装包时不需要编译器 / Qt 开发包）
 #
 #   bash packaging/build-deb.sh
-#   #   → dist/deb/mc263_<ver>-<rev>_<arch>.deb
+#   #   → dist/deb/mc264_<ver>-<rev>_<arch>.deb
 #   #   流程：make → 暂存树（DEBIAN/control + md5sums + usr/）→ dpkg-deb --build
 #
-#   bash packaging/build-deb.sh --no-build          # 不重新 make，用现有 build/mc263-qt
-#   MC263_DEB_REV=2 bash packaging/build-deb.sh     # 内容变了但上游版本不变：26.3-2
-#   MC263_VER=26.4 bash packaging/build-deb.sh      # 换上游版本（默认读 packaging/PKGBUILD 的 pkgver）
-#   MC263_MAINTAINER="Name <mail>" bash packaging/build-deb.sh
+#   bash packaging/build-deb.sh --no-build          # 不重新 make，用现有 build/mc264-qt
+#   MC264_DEB_REV=2 bash packaging/build-deb.sh     # 内容变了但上游版本不变：26.3-2
+#   MC264_VER=26.4 bash packaging/build-deb.sh      # 换上游版本（默认读 packaging/PKGBUILD 的 pkgver）
+#   MC264_MAINTAINER="Name <mail>" bash packaging/build-deb.sh
 #
 # 依赖：dpkg（Debian/Ubuntu 自带）+ Qt6 开发包（编译时才需要）。
 # 不联网、不安装、不改 /etc/apt；只写项目内的 build/deb 与 dist/deb。
@@ -18,15 +18,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="${MC263_VER:-$(sed -n 's/^pkgver=//p' "$ROOT/packaging/PKGBUILD" | head -1)}"
+VER="${MC264_VER:-$(sed -n 's/^pkgver=//p' "$ROOT/packaging/PKGBUILD" | head -1)}"
 VER="${VER:-26.3}"
 # Debian 修订号与 Arch 的 pkgrel 是两条线，默认从 1 开始
-REV="${MC263_DEB_REV:-1}"
-OUT="${MC263_DEB_OUT:-$ROOT/dist/deb}"
+REV="${MC264_DEB_REV:-1}"
+OUT="${MC264_DEB_OUT:-$ROOT/dist/deb}"
 STAGE="$ROOT/build/deb"
 HOST_ARCH="$(uname -m)"
 DEB_ARCH=""
-MAINTAINER="${MC263_MAINTAINER:-}"
+MAINTAINER="${MC264_MAINTAINER:-}"
 DO_BUILD=1
 DO_SMOKE=1
 
@@ -38,7 +38,7 @@ usage() {
     cat <<'EOF'
 用法: build-deb.sh [--no-build] [--no-smoke] [--out DIR] [--version VER] [--rev N] [--arch ARCH] [--maintainer "Name <mail>"]
 
-  --no-build        不重新 make，直接用现有 build/mc263-qt
+  --no-build        不重新 make，直接用现有 build/mc264-qt
   --no-smoke        不在临时目录里做 offscreen 冒烟测试
   --out DIR         .deb 输出目录（默认 dist/deb）
   --version VER     上游版本号（默认取 packaging/PKGBUILD 的 pkgver）
@@ -46,7 +46,7 @@ usage() {
   --arch ARCH       deb 架构名（默认按 uname -m 映射：amd64 / arm64 / armhf）
   --maintainer STR  覆盖 control 里的 Maintainer
 
-环境变量: MC263_VER / MC263_DEB_REV / MC263_DEB_OUT / MC263_MAINTAINER
+环境变量: MC264_VER / MC264_DEB_REV / MC264_DEB_OUT / MC264_MAINTAINER
 
 依赖: dpkg（dpkg-deb）；编译还需要 build-essential qt6-base-dev
 EOF
@@ -85,7 +85,7 @@ if [ -z "$MAINTAINER" ]; then
     if [ -n "$_name" ] && [ -n "$_mail" ]; then
         MAINTAINER="$_name <$_mail>"
     else
-        MAINTAINER="mc263 <mc263@users.noreply.github.com>"
+        MAINTAINER="mc264 <mc264@users.noreply.github.com>"
     fi
 fi
 
@@ -96,37 +96,37 @@ if [ "$DO_BUILD" = 1 ]; then
 else
     step "跳过编译（--no-build），使用现有二进制"
 fi
-[ -x "$ROOT/build/mc263-qt" ] || die "build/mc263-qt 不存在；去掉 --no-build 先编译"
+[ -x "$ROOT/build/mc264-qt" ] || die "build/mc264-qt 不存在；去掉 --no-build 先编译"
 
 # ---------- 2. 暂存树 ----------
 step "摆暂存树 $STAGE"
 rm -rf "$STAGE"
-install -Dm755 "$ROOT/build/mc263-qt"                        "$STAGE/usr/bin/mc263-qt"
-install -Dm644 "$ROOT/packaging/mc263.desktop"               "$STAGE/usr/share/applications/mc263.desktop"
-install -Dm644 "$ROOT/packaging/mc263.svg"                   "$STAGE/usr/share/icons/hicolor/scalable/apps/mc263.svg"
-install -Dm644 "$ROOT/packaging/mc263.metainfo.xml"          "$STAGE/usr/share/metainfo/mc263.metainfo.xml"
-install -Dm644 "$ROOT/LICENSE"                               "$STAGE/usr/share/licenses/mc263/LICENSE"
+install -Dm755 "$ROOT/build/mc264-qt"                        "$STAGE/usr/bin/mc264-qt"
+install -Dm644 "$ROOT/packaging/mc264.desktop"               "$STAGE/usr/share/applications/mc264.desktop"
+install -Dm644 "$ROOT/packaging/mc264.svg"                   "$STAGE/usr/share/icons/hicolor/scalable/apps/mc264.svg"
+install -Dm644 "$ROOT/packaging/mc264.metainfo.xml"          "$STAGE/usr/share/metainfo/mc264.metainfo.xml"
+install -Dm644 "$ROOT/LICENSE"                               "$STAGE/usr/share/licenses/mc264/LICENSE"
 
 # Debian 政策要求 /usr/share/doc/<pkg>/copyright 是真实文件（不是软链），
 # 且 changelog.gz 必须是 gzip 压缩的 Debian changelog 格式。
-mkdir -p "$STAGE/usr/share/doc/mc263" "$STAGE/DEBIAN"
+mkdir -p "$STAGE/usr/share/doc/mc264" "$STAGE/DEBIAN"
 {
     printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
-    printf 'Upstream-Name: mc263\n'
+    printf 'Upstream-Name: mc264\n'
     printf 'Source: https://github.com/zzxwithbus19/one-263-linux\n\n'
     printf 'Files: *\n'
-    printf 'Copyright: 2026 mc263 contributors\n'
+    printf 'Copyright: 2026 mc264 contributors\n'
     printf 'License: AGPL-3.0-or-later\n'
     printf ' The full text of the GNU Affero General Public License version 3\n'
-    printf ' is shipped in /usr/share/licenses/mc263/LICENSE.\n'
-    printf 'Comment: 许可证全文也随包安装在 /usr/share/licenses/mc263/LICENSE。\n'
-} > "$STAGE/usr/share/doc/mc263/copyright"
+    printf ' is shipped in /usr/share/licenses/mc264/LICENSE.\n'
+    printf 'Comment: 许可证全文也随包安装在 /usr/share/licenses/mc264/LICENSE。\n'
+} > "$STAGE/usr/share/doc/mc264/copyright"
 
 # ---------- 3. control ----------
 step "生成 DEBIAN/control（$VER-$REV，$DEB_ARCH）"
 INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$STAGE" | awk '{print $1}')"
 cat > "$STAGE/DEBIAN/control" <<EOF
-Package: mc263
+Package: mc264
 Version: $VER-$REV
 Architecture: $DEB_ARCH
 Maintainer: $MAINTAINER
@@ -148,9 +148,9 @@ EOF
 
 # ---------- 4. changelog（Debian 格式，gzip）----------
 step "生成 DEBIAN/changelog.gz"
-_CHANGELOG="$STAGE/usr/share/doc/mc263/changelog"
+_CHANGELOG="$STAGE/usr/share/doc/mc264/changelog"
 {
-    printf 'mc263 (%s-%s) unstable; urgency=medium\n\n' "$VER" "$REV"
+    printf 'mc264 (%s-%s) unstable; urgency=medium\n\n' "$VER" "$REV"
     printf '  * 预编译 Qt6 启动器（单个 ELF，Wayland 优先）。\n'
     printf '  * 内含 C++ 多线程下载器、Java 运行时探测、兼容性查验。\n'
     printf '  * 桌面项 / 图标 / AppStream 元数据。\n\n'
@@ -162,7 +162,7 @@ gzip -9n -f "$_CHANGELOG"
 step "权限收口"
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -exec chmod 0644 {} +
-chmod 0755 "$STAGE/usr/bin/mc263-qt"
+chmod 0755 "$STAGE/usr/bin/mc264-qt"
 
 # ---------- 6. md5sums ----------
 step "生成 DEBIAN/md5sums"
@@ -187,7 +187,7 @@ fi
 
 # ---------- 8. dpkg-deb --build ----------
 mkdir -p "$OUT"
-DEB="$OUT/mc263_${VER}-${REV}_${DEB_ARCH}.deb"
+DEB="$OUT/mc264_${VER}-${REV}_${DEB_ARCH}.deb"
 rm -f "$DEB"
 step "dpkg-deb --build --root-owner-group"
 dpkg-deb --build --root-owner-group -Zxz "$STAGE" "$DEB" >/dev/null
@@ -206,7 +206,7 @@ if [ "$DO_SMOKE" = 1 ]; then
     mkdir -p "$tmp/home"
     dpkg-deb -x "$DEB" "$tmp/root"
     set +e
-    HOME="$tmp/home" QT_QPA_PLATFORM=offscreen timeout 3 "$tmp/root/usr/bin/mc263-qt" >"$tmp/smoke.log" 2>&1
+    HOME="$tmp/home" QT_QPA_PLATFORM=offscreen timeout 3 "$tmp/root/usr/bin/mc264-qt" >"$tmp/smoke.log" 2>&1
     rc=$?
     set -e
     if [ "$rc" -eq 124 ]; then
@@ -222,7 +222,7 @@ fi
 
 # ---------- 11. SHA256SUMS + 收尾 ----------
 step "生成 SHA256SUMS"
-( cd "$OUT" && sha256sum mc263_*.deb > SHA256SUMS )
+( cd "$OUT" && sha256sum mc264_*.deb > SHA256SUMS )
 
 step "完成"
 echo "  包    : $DEB ($(du -h "$DEB" | awk '{print $1}'))"
@@ -233,7 +233,7 @@ echo "  sudo apt install '$DEB'        # 一定要带路径（./x.deb 或绝对�
 echo
 echo "只验结构："
 echo "  dpkg-deb --info '$DEB'; dpkg-deb --contents '$DEB'"
-echo "  解包试试：dpkg-deb -x '$DEB' /tmp/mc263 && QT_QPA_PLATFORM=offscreen /tmp/mc263/usr/bin/mc263-qt"
+echo "  解包试试：dpkg-deb -x '$DEB' /tmp/mc264 && QT_QPA_PLATFORM=offscreen /tmp/mc264/usr/bin/mc264-qt"
 echo
-echo "卸载：sudo apt remove mc263（用户数据 ~/.local/share/mc263 保留）"
+echo "卸载：sudo apt remove mc264（用户数据 ~/.local/share/mc264 保留）"
 echo "发布：把 $(basename "$DEB") 和 SHA256SUMS 传到 GitHub Release（install.sh --deb 会优先精确匹配文件名）。"

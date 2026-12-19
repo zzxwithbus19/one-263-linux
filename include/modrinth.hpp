@@ -13,10 +13,10 @@
 #include <string>
 #include <vector>
 
-namespace mc263::modrinth {
+namespace mc264::modrinth {
 
 namespace fs = std::filesystem;
-using mc263::JValue;
+using mc264::JValue;
 
 struct Hit {
     std::string id;  // project_id（搜索不到时退回 slug）
@@ -78,11 +78,11 @@ inline std::string urlEncode(const std::string& s) {
 }
 
 [[nodiscard]] inline Result<std::vector<Hit>> parseSearch(std::string_view text) {
-    if (text.empty()) return mc263::fail("响应为空");
-    auto jr = mc263::parseJson(text);
-    if (!jr) return mc263::fail(jr.error());
+    if (text.empty()) return mc264::fail("响应为空");
+    auto jr = mc264::parseJson(text);
+    if (!jr) return mc264::fail(jr.error());
     const JValue* hits = jr->find("hits");
-    if (!hits || !hits->isArray()) return mc263::fail("响应里没有 hits 数组");
+    if (!hits || !hits->isArray()) return mc264::fail("响应里没有 hits 数组");
     std::vector<Hit> out;
     for (const JValue& h : hits->array()) {
         Hit x;
@@ -132,10 +132,10 @@ inline Version parseVersionObject(const JValue& v) {
 }
 
 [[nodiscard]] inline Result<std::vector<Version>> parseVersions(std::string_view text) {
-    if (text.empty()) return mc263::fail("响应为空");
-    auto jr = mc263::parseJson(text);
-    if (!jr) return mc263::fail(jr.error());
-    if (!jr->isArray()) return mc263::fail("响应不是版本数组");
+    if (text.empty()) return mc264::fail("响应为空");
+    auto jr = mc264::parseJson(text);
+    if (!jr) return mc264::fail(jr.error());
+    if (!jr->isArray()) return mc264::fail("响应不是版本数组");
     std::vector<Version> out;
     out.reserve(jr->array().size());
     for (const JValue& v : jr->array()) out.push_back(parseVersionObject(v));
@@ -166,8 +166,8 @@ inline const File* primaryFile(const Version& v) {
     const std::string index = sort.empty() ? "downloads" : std::string(sort);
     const std::string url = "https://api.modrinth.com/v2/search?limit=20&index=" + index +
                             "&query=" + urlEncode(std::string(query)) + "&facets=" + urlEncode(facets);
-    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
-    if (!text) return mc263::fail(text.error());
+    auto text = mc264::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc264::fail(text.error());
     return parseSearch(*text);
 }
 
@@ -185,49 +185,49 @@ inline const File* primaryFile(const Version& v) {
     }
     if (!gameVersion.empty())
         url += sep + "game_versions=" + urlEncode("[\"" + std::string(gameVersion) + "\"]");
-    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
-    if (!text) return mc263::fail(text.error());
+    auto text = mc264::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc264::fail(text.error());
     return parseVersions(*text);
 }
 
 [[nodiscard]] inline Result<Project> project(std::string_view idOrSlug, const fs::path& cacheDir) {
     const std::string url = "https://api.modrinth.com/v2/project/" + urlEncode(std::string(idOrSlug));
-    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
-    if (!text) return mc263::fail(text.error());
-    auto jr = mc263::parseJson(*text);
-    if (!jr) return mc263::fail(jr.error());
+    auto text = mc264::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc264::fail(text.error());
+    auto jr = mc264::parseJson(*text);
+    if (!jr) return mc264::fail(jr.error());
     Project out;
     out.id = jstr(*jr, "id");
     out.slug = jstr(*jr, "slug");
     out.title = jstr(*jr, "title");
     out.projectType = jstr(*jr, "project_type");
-    if (out.title.empty()) return mc263::fail("项目不存在或 API 拒绝访问");
+    if (out.title.empty()) return mc264::fail("项目不存在或 API 拒绝访问");
     return out;
 }
 
 // 用文件 SHA1 反查它属于哪个版本（Modrinth 的 /version_file 端点）。
 // 更新检查的第一步：本地 jar → 版本 → project → 该 project 的最新兼容版本。
 [[nodiscard]] inline Result<Version> versionByHash(std::string_view sha1, const fs::path& cacheDir) {
-    if (sha1.empty()) return mc263::fail("SHA1 为空");
+    if (sha1.empty()) return mc264::fail("SHA1 为空");
     const std::string url =
         "https://api.modrinth.com/v2/version_file/" + std::string(sha1) + "?algorithm=sha1";
-    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
-    if (!text) return mc263::fail(text.error());
-    auto jr = mc263::parseJson(*text);
-    if (!jr) return mc263::fail(jr.error());
+    auto text = mc264::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc264::fail(text.error());
+    auto jr = mc264::parseJson(*text);
+    if (!jr) return mc264::fail(jr.error());
     Version out = parseVersionObject(*jr);
-    if (out.id.empty()) return mc263::fail("这个文件不在 Modrinth 上（或版本已被删除）");
+    if (out.id.empty()) return mc264::fail("这个文件不在 Modrinth 上（或版本已被删除）");
     return out;
 }
 
 [[nodiscard]] inline Result<Version> versionById(std::string_view versionId, const fs::path& cacheDir) {
     const std::string url = "https://api.modrinth.com/v2/version/" + urlEncode(std::string(versionId));
-    auto text = mc263::dl::fetchText(url, "", cacheDir, 25);
-    if (!text) return mc263::fail(text.error());
-    auto jr = mc263::parseJson(*text);
-    if (!jr) return mc263::fail(jr.error());
+    auto text = mc264::dl::fetchText(url, "", cacheDir, 25);
+    if (!text) return mc264::fail(text.error());
+    auto jr = mc264::parseJson(*text);
+    if (!jr) return mc264::fail(jr.error());
     Version out = parseVersionObject(*jr);
-    if (out.id.empty()) return mc263::fail("版本不存在");
+    if (out.id.empty()) return mc264::fail("版本不存在");
     return out;
 }
 
@@ -331,4 +331,4 @@ struct DepPlan {
     return plan;
 }
 
-}  // namespace mc263::modrinth
+}  // namespace mc264::modrinth

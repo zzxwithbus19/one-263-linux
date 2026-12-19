@@ -5,7 +5,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>游戏目录页：换目录 / 打开目录 / 看各候选目录的体量。</summary>
 public sealed class DirsPage : UserControl, IRefreshable

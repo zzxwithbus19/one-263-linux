@@ -1,7 +1,7 @@
 using Avalonia.Threading;
 using System.Text.Json.Nodes;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>全局状态：最新一次 state 的快照 + 配置。页面只读它，改动走 SetConfigAsync。</summary>
 public static class Store

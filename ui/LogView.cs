@@ -5,7 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace Mc263.Launcher;
+namespace Mc264.Launcher;
 
 /// <summary>深色日志面板：Append 线程安全，自动截到最近 600 行，自动滚到底。</summary>
 public sealed class LogView : Border
