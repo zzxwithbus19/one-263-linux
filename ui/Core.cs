@@ -18,23 +18,25 @@ public static class Core
 
     private static string FindBin()
     {
+        var fileName = OperatingSystem.IsWindows() ? "mc264-core.exe" : "mc264-core";
         var cands = new List<string>();
         var env = Environment.GetEnvironmentVariable("MC264_CORE");
         if (!string.IsNullOrEmpty(env)) cands.Add(env);
         var baseDir = AppContext.BaseDirectory;
-        cands.Add(Path.Combine(baseDir, "mc264-core"));
-        cands.Add(Path.Combine(baseDir, "..", "mc264-core"));
+        cands.Add(Path.Combine(baseDir, fileName));
+        cands.Add(Path.Combine(baseDir, "..", fileName));
         // 开发态：ui/bin/Debug/net11.0/ → 仓库根/build/
-        cands.Add(Path.GetFullPath(Path.Combine(baseDir, "../../../../build/mc264-core")));
+        cands.Add(Path.GetFullPath(Path.Combine(baseDir, "../../../../build", fileName)));
         foreach (var c in cands)
             if (File.Exists(c) && IsExecutable(c)) return c;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "")
                      .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            var p = Path.Combine(dir, "mc264-core");
+            var p = Path.Combine(dir, fileName);
             if (File.Exists(p) && IsExecutable(p)) return p;
         }
-        throw new CoreException("找不到 mc264-core：先在仓库根目录 make，或用 MC264_CORE=<路径> 指定。");
+        var build = OperatingSystem.IsWindows() ? "pwsh -File build-win.ps1" : "make core";
+        throw new CoreException($"找不到 {fileName}：先在仓库根目录运行 {build}，或用 MC264_CORE=<路径> 指定。");
     }
 
     private static bool IsExecutable(string p)

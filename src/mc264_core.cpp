@@ -20,8 +20,10 @@
 #include <span>
 #include <stop_token>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace core = mc264::core;
 namespace mr = mc264::modrinth;
@@ -133,18 +135,32 @@ struct Ctx {
     core::Config cfg;
 };
 
+static std::string pathText(const fs::path& path) { return mc264::fsx::toUtf8(path); }
+
 static fs::path pickRoot(const std::string& explicitRoot) {
-    if (!explicitRoot.empty()) return mc264::safe::normalize(explicitRoot);
-    if (const char* e = ::getenv("MC264_ROOT"); e && *e) return mc264::safe::normalize(e);
+    if (!explicitRoot.empty()) return mc264::safe::normalize(mc264::fsx::fromUtf8(explicitRoot));
+    const std::string envRoot = mc264::fsx::env("MC264_ROOT");
+    if (!envRoot.empty()) return mc264::safe::normalize(mc264::fsx::fromUtf8(envRoot));
     std::error_code ec;
+#ifdef _WIN32
+    std::wstring exeBuf(32768, L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, exeBuf.data(), static_cast<DWORD>(exeBuf.size()));
+    exeBuf.resize(len);
+    const fs::path dir = len ? fs::path(exeBuf).parent_path() : fs::current_path();
+    if (mc264::fsx::isWritableDir(dir)) return mc264::safe::normalize(dir);
+    const std::string local = mc264::fsx::env("LOCALAPPDATA");
+    return mc264::safe::normalize((local.empty() ? mc264::fsx::fromUtf8(mc264::fsx::home()) / "AppData" / "Local"
+                                                : mc264::fsx::fromUtf8(local)) / "mc264");
+#else
     const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
     fs::path dir = ec ? fs::current_path() : exe.parent_path();
     fs::create_directories(dir, ec);
-    if (!ec && ::access(dir.c_str(), W_OK) == 0) return mc264::safe::normalize(dir);
-    // 只读安装（/usr/bin 之类）：退回 XDG 数据目录
+    if (!ec && mc264::fsx::isWritableDir(dir)) return mc264::safe::normalize(dir);
     const std::string xdg = mc264::fsx::env("XDG_DATA_HOME");
-    const fs::path base = xdg.empty() ? fs::path(mc264::fsx::home()) / ".local" / "share" : fs::path(xdg);
+    const fs::path base = xdg.empty() ? mc264::fsx::fromUtf8(mc264::fsx::home()) / ".local" / "share"
+                                      : mc264::fsx::fromUtf8(xdg);
     return mc264::safe::normalize(base / "mc264");
+#endif
 }
 
 static int initCtx(Ctx& c, const std::string& explicitRoot) {
@@ -198,23 +214,23 @@ static int applyPatch(Ctx& c, const std::string& patchText) {
 // ------------------------------------------------------------- JSON 片段 ----
 static JValue layoutJson(const Ctx& c) {
     JValue j = obj();
-    j.set("root", str(c.root.string()));
-    j.set("appDir", str(c.layout.appDir.string()));
-    j.set("gameDir", str(c.layout.gameDir.string()));
-    j.set("configFile", str(c.layout.configFile.string()));
-    j.set("versionsDir", str(c.layout.versionsDir.string()));
-    j.set("librariesDir", str(c.layout.librariesDir.string()));
-    j.set("assetsDir", str(c.layout.assetsDir.string()));
-    j.set("isolated", str(core::isolatedGameDir(c.layout, c.cfg).string()));
-    j.set("trashDir", str(core::trashRoot(c.layout).string()));
-    j.set("noteDir", str((c.layout.gameDir / "note").string()));
-    j.set("cacheDir", str((c.layout.configDir / "cache").string()));
+    j.set("root", str(pathText(c.root)));
+    j.set("appDir", str(pathText(c.layout.appDir)));
+    j.set("gameDir", str(pathText(c.layout.gameDir)));
+    j.set("configFile", str(pathText(c.layout.configFile)));
+    j.set("versionsDir", str(pathText(c.layout.versionsDir)));
+    j.set("librariesDir", str(pathText(c.layout.librariesDir)));
+    j.set("assetsDir", str(pathText(c.layout.assetsDir)));
+    j.set("isolated", str(pathText(core::isolatedGameDir(c.layout, c.cfg))));
+    j.set("trashDir", str(pathText(core::trashRoot(c.layout))));
+    j.set("noteDir", str(pathText(c.layout.gameDir / "note")));
+    j.set("cacheDir", str(pathText(c.layout.configDir / "cache")));
     return j;
 }
 
 static JValue javaJson(const core::JavaInfo& j) {
     JValue o = obj();
-    o.set("path", str(j.path.string()));
+    o.set("path", str(pathText(j.path)));
     o.set("version", str(j.version));
     o.set("source", str(j.source));
     o.set("major", num(j.major));
@@ -249,7 +265,7 @@ static JValue localVersions(const Ctx& c) {
 
 static JValue entryJson(const core::LocalEntry& e, const std::string& group) {
     JValue o = obj();
-    o.set("path", str(e.path.string()));
+    o.set("path", str(pathText(e.path)));
     o.set("name", str(e.name));
     o.set("group", str(group));
     o.set("enabled", boolean(e.enabled));
@@ -304,7 +320,7 @@ static int cmdState(const Ctx& c, const Args& a) {
     }());
     res.set("requiredJava", num(core::requiredJavaMajor(c.layout, c.cfg.version)));
     res.set("memoryMb", num(core::systemMemoryMb()));
-    res.set("diskMb", num(core::freeDiskMb(c.layout.appDir)));
+    res.set("diskMb", num(static_cast<double>(core::freeDiskMb(c.layout.appDir))));
     res.set("wayland", boolean(!mc264::fsx::env("WAYLAND_DISPLAY").empty() &&
                               mc264::fsx::env("XDG_SESSION_TYPE") == "wayland"));
     res.set("niri", boolean(core::isNiriSession()));
@@ -502,8 +518,8 @@ static int cmdPrepareLaunch(Ctx& c, const Args& a) {
 
     JValue res = okResult();
     res.set("argv", strArray(plan.argv));
-    res.set("workDir", str(plan.workDir.string()));
-    res.set("logPath", str(logPath.string()));
+    res.set("workDir", str(pathText(plan.workDir)));
+    res.set("logPath", str(pathText(logPath)));
     res.set("java", javaJson(java));
     res.set("mainClass", str(plan.mainClass));
     res.set("gameDisplay", str(run.gameDisplay));
@@ -514,7 +530,7 @@ static int cmdPrepareLaunch(Ctx& c, const Args& a) {
 }
 
 static int cmdFinishLaunch(const Ctx& c, const Args& a) {
-    const fs::path logPath = a.pos.empty() ? fs::path{} : fs::path(a.pos[0]);
+    const fs::path logPath = a.pos.empty() ? fs::path{} : mc264::fsx::fromUtf8(a.pos[0]);
     const int code = a.pos.size() < 2 ? 0 : std::atoi(a.pos[1].c_str());
     const int removed = core::pruneLogs(c.layout.gameDir / "note", 10);
     JValue res = okResult();
@@ -556,7 +572,7 @@ static int cmdDirs(const Ctx& c) {
     JValue arr = JValue::arrayV();
     for (const auto& d : core::scanGameDirs(c.layout, c.cfg.gameDir)) {
         JValue o = obj();
-        o.set("path", str(d.path.string()));
+        o.set("path", str(pathText(d.path)));
         o.set("versions", num(d.versions));
         o.set("mods", num(d.mods));
         o.set("current", boolean(d.current));
@@ -573,7 +589,7 @@ static int cmdDirs(const Ctx& c) {
 static int cmdEntries(const Ctx&, const Args& a) {
     if (a.pos.empty()) return failResult("用法: entries <目录>");
     JValue arr = JValue::arrayV();
-    for (const auto& e : core::listEntries(fs::path(a.pos[0]))) arr.push(entryJson(e, ""));
+    for (const auto& e : core::listEntries(mc264::fsx::fromUtf8(a.pos[0]))) arr.push(entryJson(e, ""));
     JValue res = okResult();
     res.set("entries", std::move(arr));
     emit(res);
@@ -585,7 +601,7 @@ static int cmdToggle(const Args& a) {
     const fs::path p(a.pos[0]);
     bool enabled = true;
     for (const auto& e : core::listEntries(p.parent_path()))
-        if (e.path == p || e.path.string() + ".disabled" == p.string()) { enabled = e.enabled; break; }
+        if (e.path == p || pathText(e.path) + ".disabled" == pathText(p)) { enabled = e.enabled; break; }
     const bool want = a.pos.size() > 1 ? a.pos[1] == "on" : !enabled;
     if (auto r = core::setEntryEnabled(p, want); !r) return failResult(r.error());
     JValue res = okResult();
@@ -596,7 +612,7 @@ static int cmdToggle(const Args& a) {
 
 static int cmdTrashMove(const Ctx& c, const Args& a) {
     if (a.pos.empty()) return failResult("用法: trash <路径>");
-    auto r = core::moveToTrash(fs::path(a.pos[0]), core::trashRoot(c.layout));
+    auto r = core::moveToTrash(mc264::fsx::fromUtf8(a.pos[0]), core::trashRoot(c.layout));
     if (!r) return failResult(r.error());
     JValue res = okResult();
     res.set("dir", str(r->string()));
@@ -611,7 +627,7 @@ static int cmdTrashList(const Ctx& c) {
         JValue o = obj();
         o.set("when", str(t.when));
         o.set("name", str(t.name));
-        o.set("original", str(t.original.string()));
+        o.set("original", str(pathText(t.original)));
         o.set("isDir", boolean(t.isDir));
         o.set("size", num(static_cast<double>(t.size)));
         arr.push(std::move(o));
@@ -630,7 +646,7 @@ static int cmdTrashRestore(const Ctx& c, const Args& a) {
         if (t.when == a.pos[0]) {
             if (auto r = core::restoreTrash(t); !r) return failResult(r.error());
             JValue res = okResult();
-            res.set("restored", str(t.original.string()));
+            res.set("restored", str(pathText(t.original)));
             emit(res);
             return 0;
         }
@@ -649,7 +665,7 @@ static int cmdTrashEmpty(const Ctx& c) {
 static int cmdDeleteVersion(Ctx& c, const Args& a) {
     if (a.pos.empty()) return failResult("用法: delete-version <id>");
     const fs::path dir = c.layout.versionDir(a.pos[0]);
-    if (!mc264::fsx::isDir(dir)) return failResult("没有这个版本目录: " + dir.string());
+    if (!mc264::fsx::isDir(dir)) return failResult("没有这个版本目录: " + pathText(dir));
     auto r = core::moveToTrash(dir, core::trashRoot(c.layout));
     if (!r) return failResult(r.error());
     if (a.pos[0] == core::effectiveVersionId(c.layout, c.cfg)) {
@@ -800,7 +816,7 @@ static int cmdModInstall(const Ctx& c, const Args& a) {
     planJson.set("event", str("plan"));
     planJson.set("resolved", std::move(resolved));
     planJson.set("manual", manual);
-    planJson.set("destDir", str(destDir.string()));
+    planJson.set("destDir", str(pathText(destDir)));
     emit(planJson);
 
     const auto run = mc264::dl::runTasks(
@@ -825,22 +841,24 @@ static int cmdModInstall(const Ctx& c, const Args& a) {
     res.set("cancelled", boolean(run.cancelled));
     res.set("installed", strArray([&] {
         std::vector<std::string> v;
-        for (const auto& t : tasks) v.push_back(t.dest.filename().string());
+        for (const auto& t : tasks) v.push_back(pathText(t.dest.filename()));
         return v;
     }()));
     res.set("cached", std::move(cached));
     res.set("failures", strArray(run.failures));
     res.set("manual", manual);
-    res.set("destDir", str(destDir.string()));
+    res.set("destDir", str(pathText(destDir)));
     emit(res);
     return run.failed == 0 && !run.cancelled ? 0 : 1;
 }
 
 // ------------------------------------------------------------------- 入口 ----
-int main(int argc, char** argv) {
+static int coreMain(int argc, char** argv) {
     ::signal(SIGINT, onCancelSignal);
     ::signal(SIGTERM, onCancelSignal);
+#ifndef _WIN32
     ::signal(SIGPIPE, SIG_IGN);
+#endif
 
     std::string root;
     std::vector<std::string> rest;
@@ -907,3 +925,20 @@ int main(int argc, char** argv) {
     }
     return failResult("未知命令: " + cmd);
 }
+
+#ifdef _WIN32
+// MSVC 的 main(char**) 使用当前 ANSI 代码页；wmain 转成 UTF-8，中文路径才可全程使用。
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> utf8;
+    std::vector<char*> args;
+    utf8.reserve(argc);
+    args.reserve(argc + 1);
+    for (int i = 0; i < argc; ++i) utf8.push_back(mc264::proc::narrow(argv[i]));
+    for (auto& arg : utf8) args.push_back(arg.data());
+    args.push_back(nullptr);
+    return coreMain(argc, args.data());
+}
+#else
+int main(int argc, char** argv) { return coreMain(argc, argv); }
+#endif

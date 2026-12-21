@@ -11,6 +11,7 @@
 // C++26, POSIX, header-only。失败一律走 Status / Result<T>（见 result.hpp）。
 #pragma once
 
+#include "fs_util.hpp"
 #include "result.hpp"
 
 #include <algorithm>
@@ -31,12 +32,30 @@
 
 #ifdef MC264_WITH_ZLIB
 #include <zlib.h>
+#elif defined(_WIN32)
+#define MC264_WITH_MINIZ
+#include "third_party/miniz/miniz.h"
 #endif
 
 namespace mc264 {
 namespace zip {
 
 namespace fs = std::filesystem;
+
+inline int seekFile(FILE* f, std::int64_t offset, int origin) {
+#ifdef _WIN32
+    return ::_fseeki64(f, offset, origin);
+#else
+    return ::fseeko(f, static_cast<std::int64_t>(offset), origin);
+#endif
+}
+inline std::int64_t tellFile(FILE* f) {
+#ifdef _WIN32
+    return static_cast<std::int64_t>(::_ftelli64(f));
+#else
+    return static_cast<std::int64_t>(::ftello(f));
+#endif
+}
 
 // ---------------------------------------------------------------- CRC32 ----
 // 编译期建表：旧版用 static bool ready 懒填充，多线程首次调用会数据竞争。
@@ -60,7 +79,7 @@ inline std::uint32_t crc32(const std::uint8_t* data, std::size_t len, std::uint3
 // 对整个文件（或文件中的一个区域）算 CRC32，流式读取，不占内存。
 [[nodiscard]] inline Result<std::uint32_t> crc32Region(FILE* f, std::uint64_t base,
                                                        std::uint64_t len) {
-    if (fseeko(f, static_cast<off_t>(base), SEEK_SET) != 0) return mc264::fail("seek 失败");
+    if (seekFile(f, static_cast<std::int64_t>(base), SEEK_SET) != 0) return mc264::fail("seek 失败");
     std::uint32_t c = 0;
     std::vector<std::uint8_t> buf(1 << 20);
     std::uint64_t left = len;
@@ -106,7 +125,7 @@ struct Entry {
 inline std::pair<std::uint16_t, std::uint16_t> dosDateTime() {
     const std::time_t t = std::time(nullptr);
     std::tm lt{};
-    if (!localtime_r(&t, &lt)) return {0, 0x0021}; // 1980-01-01
+    if (!mc264::fsx::localTime(t, lt)) return {std::uint16_t{0}, std::uint16_t{0x0021}}; // 1980-01-01
     const auto tm = static_cast<std::uint16_t>((lt.tm_hour << 11) | (lt.tm_min << 5) |
                                               (lt.tm_sec / 2));
     const auto dt = static_cast<std::uint16_t>(((lt.tm_year + 1900 - 1980) << 9) |
@@ -121,7 +140,7 @@ public:
         std::error_code ec;
         fs::create_directories(path.parent_path(), ec);
         out_.open(path, std::ios::binary | std::ios::trunc);
-        if (!out_) return mc264::fail("无法创建 " + path.string());
+        if (!out_) return mc264::fail("无法创建 " + mc264::fsx::toUtf8(path));
         path_ = path;
         pos_ = 0;
         entries_.clear();
@@ -131,11 +150,11 @@ public:
     // 从磁盘文件添加一个条目（STORED）。arcName 必须是 / 分隔的相对路径。
     [[nodiscard]] Status addFile(std::string_view arcName, const fs::path& src, std::uint32_t unixMode) {
         std::ifstream in(src, std::ios::binary);
-        if (!in) return mc264::fail("无法读取 " + src.string());
+        if (!in) return mc264::fail("无法读取 " + mc264::fsx::toUtf8(src));
         in.seekg(0, std::ios::end);
         const std::streamoff sz = in.tellg();
         in.seekg(0);
-        if (sz < 0) return mc264::fail("无法获取大小 " + src.string());
+        if (sz < 0) return mc264::fail("无法获取大小 " + mc264::fsx::toUtf8(src));
         const auto size = static_cast<std::uint64_t>(sz);
         if (size > 0xFFFFFFFFull || pos_ > 0xFFFFFFFFull || entries_.size() >= 65535)
             return mc264::fail("ZIP32 容量超限（单文件 >4GB / 条目 >65535），请拆分 payload");
@@ -148,7 +167,7 @@ public:
             const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()));
             in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(want));
             const std::size_t got = static_cast<std::size_t>(in.gcount());
-            if (got == 0) return mc264::fail("读取中断 " + src.string());
+            if (got == 0) return mc264::fail("读取中断 " + mc264::fsx::toUtf8(src));
             crc = crc32(buf.data(), got, crc);
             left -= got;
         }
@@ -184,7 +203,7 @@ public:
             const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()));
             in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(want));
             const std::size_t got = static_cast<std::size_t>(in.gcount());
-            if (got == 0) return mc264::fail("二次读取中断 " + src.string());
+            if (got == 0) return mc264::fail("二次读取中断 " + mc264::fsx::toUtf8(src));
             out_.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(got));
             pos_ += got;
             left -= got;
@@ -330,8 +349,8 @@ public:
     Archive() = default;
     ~Archive() { close(); }
 
-    Archive(const Archive&) = delete("Archive 持有 FILE*，拷贝会导致二次 fclose");
-    Archive& operator=(const Archive&) = delete("Archive 持有 FILE*，拷贝会导致二次 fclose");
+    Archive(const Archive&) = delete;
+    Archive& operator=(const Archive&) = delete;
     Archive(Archive&& other) noexcept { swap(other); }
     Archive& operator=(Archive&& other) noexcept {
         if (this != &other) { close(); swap(other); }
@@ -339,10 +358,14 @@ public:
     }
 
     [[nodiscard]] Status openFile(const fs::path& path) {
-        FILE* f = std::fopen(path.string().c_str(), "rb");
-        if (!f) return mc264::fail("无法打开 " + path.string());
-        if (fseeko(f, 0, SEEK_END) != 0) { std::fclose(f); return mc264::fail("seek 失败"); }
-        const off_t sz = ftello(f);
+#ifdef _WIN32
+        FILE* f = ::_wfopen(path.c_str(), L"rb");
+#else
+        FILE* f = std::fopen(mc264::fsx::toUtf8(path).c_str(), "rb");
+#endif
+        if (!f) return mc264::fail("无法打开 " + mc264::fsx::toUtf8(path));
+        if (seekFile(f, 0, SEEK_END) != 0) { std::fclose(f); return mc264::fail("seek 失败"); }
+        const std::int64_t sz = tellFile(f);
         if (sz < 0) { std::fclose(f); return mc264::fail("无法取大小"); }
         own_ = true;
         f_ = f;
@@ -370,13 +393,13 @@ public:
     // 解出单个条目到内存。method=8 需要 MC264_WITH_ZLIB。
     [[nodiscard]] Result<std::vector<std::uint8_t>> read(const Entry& e) const {
         if (!f_) return mc264::fail("archive 未打开");
-        if (fseeko(f_, static_cast<off_t>(base_ + e.localOff), SEEK_SET) != 0)
+        if (seekFile(f_, static_cast<std::int64_t>(base_ + e.localOff), SEEK_SET) != 0)
             return mc264::fail("定位 local header 失败");
         std::uint8_t lh[30];
         if (std::fread(lh, 1, 30, f_) != 30 || get32(lh) != 0x04034b50)
             return mc264::fail("local header 损坏: " + e.name);
         const std::uint16_t nameLen = get16(lh + 26), extraLen = get16(lh + 28);
-        if (fseeko(f_, static_cast<off_t>(nameLen + extraLen), SEEK_CUR) != 0)
+        if (seekFile(f_, static_cast<std::int64_t>(nameLen + extraLen), SEEK_CUR) != 0)
             return mc264::fail("跳过文件名失败");
         std::vector<std::uint8_t> comp(static_cast<std::size_t>(e.csize));
         if (e.csize > 0 &&
@@ -387,11 +410,11 @@ public:
         if (e.method == 0) {
             out.assign(comp.begin(), comp.end());
         } else if (e.method == 8) {
-#ifdef MC264_WITH_ZLIB
+#if defined(MC264_WITH_ZLIB) || defined(MC264_WITH_MINIZ)
             if (auto r = inflateRaw(comp, e.usize, out); !r)
                 return mc264::fail("解压 " + e.name + " 失败: " + r.error());
 #else
-            return mc264::fail("该条目为 DEFLATE 压缩，但本程序未启用 zlib: " + e.name);
+            return mc264::fail("该条目为 DEFLATE 压缩，但本程序未启用解压后端: " + e.name);
 #endif
         } else {
             return mc264::fail("不支持的 ZIP method " + std::to_string(e.method) + ": " + e.name);
@@ -410,7 +433,7 @@ public:
         std::size_t done = 0;
         for (const Entry& e : entries_) {
             if (!safeName(e.name)) return mc264::fail("zip 内含非法路径: " + e.name);
-            const fs::path target = dest / fs::path(e.name);
+            const fs::path target = dest / mc264::fsx::fromUtf8(e.name);
             if (!e.name.empty() && e.name.back() == '/') {
                 fs::create_directories(target, ec);
                 ++done;
@@ -421,16 +444,16 @@ public:
             if (!data) return mc264::fail(data.error());
             {
                 std::ofstream o(target, std::ios::binary | std::ios::trunc);
-                if (!o) return mc264::fail("无法写 " + target.string());
+                if (!o) return mc264::fail("无法写 " + mc264::fsx::toUtf8(target));
                 if (!data->empty())
                     o.write(reinterpret_cast<const char*>(data->data()),
                             static_cast<std::streamsize>(data->size()));
                 o.flush();
-                if (!o) return mc264::fail("写文件失败 " + target.string());
+                if (!o) return mc264::fail("写文件失败 " + mc264::fsx::toUtf8(target));
             }
             std::uint32_t mode = (e.unixMode & 0777);
             if (mode == 0) mode = 0644;
-            ::chmod(target.c_str(), mode);
+            mc264::fsx::setMode(target, mode);
             ++done;
             if (cb) cb(done, entries_.size(), e.name);
         }
@@ -468,7 +491,7 @@ private:
         const std::uint64_t scan = std::min<std::uint64_t>(size, 65557 + 22);
         const std::uint64_t start = size - scan;
         std::vector<std::uint8_t> tail(static_cast<std::size_t>(scan));
-        if (fseeko(f_, static_cast<off_t>(base + start), SEEK_SET) != 0 ||
+        if (seekFile(f_, static_cast<std::int64_t>(base + start), SEEK_SET) != 0 ||
             std::fread(tail.data(), 1, tail.size(), f_) != tail.size())
             return mc264::fail("读取 ZIP 尾部失败");
         std::int64_t eocd = -1;
@@ -489,7 +512,7 @@ private:
         if (static_cast<std::uint64_t>(cdOff) + cdSize > size)
             return mc264::fail("central directory 越界");
         std::vector<std::uint8_t> cd(cdSize);
-        if (cdSize > 0 && (fseeko(f_, static_cast<off_t>(base + cdOff), SEEK_SET) != 0 ||
+        if (cdSize > 0 && (seekFile(f_, static_cast<std::int64_t>(base + cdOff), SEEK_SET) != 0 ||
                            std::fread(cd.data(), 1, cdSize, f_) != cdSize))
             return mc264::fail("读取 central directory 失败");
         std::size_t off = 0;
@@ -514,12 +537,13 @@ private:
         return {};
     }
 
-#ifdef MC264_WITH_ZLIB
+#if defined(MC264_WITH_ZLIB) || defined(MC264_WITH_MINIZ)
     [[nodiscard]] static Status inflateRaw(std::span<const std::uint8_t> in,
                                            std::uint64_t expected,
                                            std::vector<std::uint8_t>& out) {
         out.assign(static_cast<std::size_t>(expected), 0);
         if (expected == 0) return {};
+#ifdef MC264_WITH_ZLIB
         z_stream zs{};
         if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return mc264::fail("inflateInit2 失败");
         zs.next_in = const_cast<Bytef*>(in.data());
@@ -530,6 +554,12 @@ private:
         inflateEnd(&zs);
         if (rc != Z_STREAM_END)
             return mc264::fail("raw deflate 解压失败 (" + std::to_string(rc) + ")");
+#else
+        const std::size_t got = tinfl_decompress_mem_to_mem(
+            out.data(), out.size(), in.data(), in.size(), 0);
+        if (got == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED || got != out.size())
+            return mc264::fail("raw deflate 解压失败");
+#endif
         return {};
     }
 #endif

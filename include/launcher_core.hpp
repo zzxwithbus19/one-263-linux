@@ -25,17 +25,27 @@
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <chrono>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/select.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
-#include <chrono>
 #include <unistd.h>
-#include <vector>
+#endif
 
 #if defined(__APPLE__)
 // macOS 没有 /proc/meminfo：内存实况要走 mach（psutil 的 arch/osx/mem.c、
@@ -52,19 +62,74 @@ namespace fsx = mc264::fsx;
 using mc264::JValue;
 
 inline std::string detectArch() {
+#ifdef _WIN32
+    SYSTEM_INFO info{};
+    GetNativeSystemInfo(&info);
+    if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) return "aarch64";
+    return "x86_64";
+#else
     struct utsname u{};
     if (uname(&u) == 0 && (std::string(u.machine) == "aarch64" || std::string(u.machine) == "arm64"))
         return "aarch64";
     return "x86_64";
+#endif
+}
+
+inline const char* hostOsName() {
+#ifdef _WIN32
+    return "windows";
+#elif defined(__APPLE__)
+    return "osx";
+#else
+    return "linux";
+#endif
+}
+
+inline char classpathSeparator() {
+#ifdef _WIN32
+    return ';';
+#else
+    return ':';
+#endif
+}
+
+inline const char* javaBinaryName() {
+#ifdef _WIN32
+    return "java.exe";
+#else
+    return "java";
+#endif
+}
+
+inline std::vector<std::string> nativeClassifiers(const std::string& arch) {
+#ifdef _WIN32
+    return arch == "aarch64"
+        ? std::vector<std::string>{"natives-windows-arm64", "natives-windows"}
+        : std::vector<std::string>{"natives-windows", "natives-windows-x86_64", "natives-windows-64"};
+#elif defined(__APPLE__)
+    return arch == "aarch64"
+        ? std::vector<std::string>{"natives-macos-arm64", "natives-osx-arm64", "natives-osx", "natives-macos"}
+        : std::vector<std::string>{"natives-osx", "natives-macos"};
+#else
+    return arch == "aarch64"
+        ? std::vector<std::string>{"natives-linux-arm64", "natives-linux-aarch64", "natives-linux"}
+        : std::vector<std::string>{"natives-linux", "natives-linux-x86_64"};
+#endif
 }
 inline std::string toLower(std::string s) {
     for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return s;
 }
 inline uint64_t freeDiskMb(const fs::path& p) {
+#ifdef _WIN32
+    ULARGE_INTEGER available{}, total{}, free{};
+    if (!GetDiskFreeSpaceExW(p.c_str(), &available, &total, &free)) return 0;
+    return available.QuadPart / (1024 * 1024);
+#else
     struct statvfs v{};
     if (statvfs(p.c_str(), &v) != 0) return 0;
     return static_cast<uint64_t>(v.f_bavail) * v.f_frsize / (1024 * 1024);
+#endif
 }
 
 // ------------------------------------------------------------ 内存实况 ----
@@ -153,6 +218,19 @@ inline MemInfo readMemInfo() {
     m.usedMb = m.totalMb > m.availableMb ? m.totalMb - m.availableMb : 0;
     return m;
 }
+#elif defined(_WIN32)
+inline MemInfo readMemInfo() {
+    MemInfo m;
+    MEMORYSTATUSEX state{};
+    state.dwLength = sizeof(state);
+    if (!GlobalMemoryStatusEx(&state)) return m;
+    constexpr uint64_t mb = 1024ull * 1024ull;
+    m.totalMb = state.ullTotalPhys / mb;
+    m.freeMb = state.ullAvailPhys / mb;
+    m.availableMb = m.freeMb;
+    m.usedMb = m.totalMb > m.availableMb ? m.totalMb - m.availableMb : 0;
+    return m;
+}
 #else
 inline MemInfo readMemInfo() {
     std::ifstream in("/proc/meminfo");
@@ -208,11 +286,11 @@ struct Layout {
         l.appDir = root;
         // 应用目录本身就是可信沙箱根（用户要求游戏目录建在应用目录下）
         std::string envRoot = fsx::env("MC264_SANDBOX_ROOT");
-        l.policy.sandboxRoot = envRoot.empty() ? l.appDir : mc264::safe::normalize(fs::path(envRoot));
+        l.policy.sandboxRoot = envRoot.empty() ? l.appDir : mc264::safe::normalize(fsx::fromUtf8(envRoot));
         l.policy.allowOutside = fsx::env("MC264_ALLOW_OUTSIDE") == "1";
         l.gameDir = gameDirOverride.empty()
                         ? l.appDir / "minecraft"
-                        : mc264::safe::normalize(fs::path(gameDirOverride));
+                        : mc264::safe::normalize(fsx::fromUtf8(gameDirOverride));
         // 用户在界面里自己选的游戏目录可能落在 ~ 下（沙箱根之外），显式选择就认它，
         // 但仍然拒绝 /etc、/usr 这类系统关键路径。
         if (!gameDirOverride.empty() && !mc264::safe::isCritical(l.gameDir))
@@ -486,15 +564,22 @@ inline std::vector<GameDirInfo> scanGameDirs(const Layout& l, const std::string&
     };
 
     std::vector<fs::path> cands;
-    if (!currentCfg.empty() && (existsDir(currentCfg) || currentCfg == l.gameDir.string()))
-        cands.push_back(currentCfg);
+    const fs::path configured = fsx::fromUtf8(currentCfg);
+    if (!currentCfg.empty() && (existsDir(configured) || currentCfg == fsx::toUtf8(l.gameDir)))
+        cands.push_back(configured);
     cands.push_back(l.gameDir);  // 永远保留：正在用的目录，哪怕还没创建
-    const fs::path home = fsx::env("HOME").empty() ? fs::path(".") : fs::path(fsx::env("HOME"));
+    const fs::path home = fsx::fromUtf8(fsx::home());
     if (existsDir(home / ".minecraft")) cands.push_back(home / ".minecraft");
+#ifdef _WIN32
+    const std::string appData = fsx::env("APPDATA");
+    if (!appData.empty() && existsDir(fsx::fromUtf8(appData) / ".minecraft"))
+        cands.push_back(fsx::fromUtf8(appData) / ".minecraft");
+#else
     const std::string xdg = fsx::env("XDG_DATA_HOME");
     const fs::path xdgDir =
-        (xdg.empty() ? home / ".local" / "share" : fs::path(xdg)) / "mc264" / "minecraft";
+        (xdg.empty() ? home / ".local" / "share" : fsx::fromUtf8(xdg)) / "mc264" / "minecraft";
     if (existsDir(xdgDir)) cands.push_back(xdgDir);
+#endif
 
     std::vector<fs::path> seen;
     std::vector<GameDirInfo> out;
@@ -514,7 +599,7 @@ inline std::vector<GameDirInfo> scanGameDirs(const Layout& l, const std::string&
             if (fsx::isDir(p / "versions")) {
                 for (fs::directory_iterator it(p / "versions", ec), end; !ec && it != end; it.increment(ec)) {
                     if (!it->is_directory()) continue;
-                    const std::string n = it->path().filename().string();
+                    const std::string n = fsx::toUtf8(it->path().filename());
                     if (fsx::isFile(it->path() / (n + ".json"))) info.versions++;
                 }
             }
@@ -547,7 +632,15 @@ inline std::string detectSystemLanguage() {
         raw = val;
         break;
     }
+#ifdef _WIN32
+    if (raw.empty()) {
+        wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
+        if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH) > 0)
+            raw = mc264::proc::narrow(locale);
+    }
+#endif
     if (raw.empty()) return "en_us";
+    std::replace(raw.begin(), raw.end(), '-', '_');
 
     const size_t colon = raw.find(':');          // LANGUAGE="zh_CN:en_US"
     if (colon != std::string::npos) raw = raw.substr(0, colon);
@@ -648,8 +741,9 @@ inline std::string mavenPath(const std::string& coord) {
     if (!fsx::isFile(vanilla))
         return fail("先下载原版 " + baseVersion + "（要用它的 json 作基底）");
     const std::string base = loaderBase(std::string(loader));
-    auto profText = mc264::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" + loaderVer +
-                                            "/profile/json", "", l.configDir / "cache", 30);
+    auto profText = mc264::dl::fetchText(base + "/versions/loader/" + baseVersion + "/" +
+                                            std::string(loaderVer) + "/profile/json", "",
+                                         l.configDir / "cache", 30);
     if (!profText) return fail(profText.error());
     auto profRes = mc264::parseJson(*profText);
     if (!profRes) return fail("profile json 解析失败: " + profRes.error());
@@ -758,9 +852,14 @@ struct JavaVersion {
 
 // 跑 `<java> -version` 抓版本号；失败返回 nullopt（调用方按 major=0 / valid=false 处理）
 [[nodiscard]] inline std::optional<JavaVersion> captureJavaVersion(const fs::path& java) {
+#ifdef _WIN32
+    auto ran = mc264::proc::run({fsx::toUtf8(java), "-version"}, 15);
+    if (!ran.error.empty() || ran.timedOut) return std::nullopt;
+    const std::string all = std::move(ran.output);
+#else
     int fds[2];
     if (::pipe(fds) != 0) return std::nullopt;
-    std::vector<std::string> a = {java.string(), "-version"};
+    std::vector<std::string> a = {fsx::toUtf8(java), "-version"};
     std::vector<char*> av;
     for (auto& s : a) av.push_back(s.data());
     av.push_back(nullptr);
@@ -781,6 +880,7 @@ struct JavaVersion {
     ::fclose(f);
     int st = 0;
     while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+#endif
 
     JavaVersion out;
     out.version = all.substr(0, all.find('\n'));
@@ -806,33 +906,54 @@ struct JavaVersion {
 
 inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
     std::vector<fs::path> candidates;
-    if (!c.javaPath.empty()) candidates.push_back(fs::path(c.javaPath));
+    if (!c.javaPath.empty()) candidates.push_back(fsx::fromUtf8(c.javaPath));
     // Mojang 内嵌 JRE
     if (fsx::isDir(l.runtimeDir)) {
         std::error_code ec;
         for (fs::recursive_directory_iterator it(l.runtimeDir, ec), end; !ec && it != end; it.increment(ec)) {
-            if (it->path().filename() == "java" && it->path().parent_path().filename() == "bin")
+            if (it->path().filename() == javaBinaryName() && it->path().parent_path().filename() == "bin")
                 candidates.push_back(it->path());
         }
     }
-    std::string jh = fsx::env("JAVA_HOME");
-    if (!jh.empty()) candidates.push_back(fs::path(jh) / "bin/java");
-    std::string path = fsx::env("PATH");
+    const std::string jh = fsx::env("JAVA_HOME");
+    if (!jh.empty()) candidates.push_back(fsx::fromUtf8(jh) / "bin" / javaBinaryName());
+    const std::string path = fsx::env("PATH");
+    const char pathSep =
+#ifdef _WIN32
+        ';';
+#else
+        ':';
+#endif
     size_t st = 0;
     while (st < path.size()) {
-        size_t e = path.find(':', st);
-        std::string dir = path.substr(st, e == std::string::npos ? e : e - st);
-        if (!dir.empty()) candidates.push_back(fs::path(dir) / "java");
+        const size_t e = path.find(pathSep, st);
+        const std::string dir = path.substr(st, e == std::string::npos ? e : e - st);
+        if (!dir.empty()) candidates.push_back(fsx::fromUtf8(dir) / javaBinaryName());
         if (e == std::string::npos) break;
         st = e + 1;
     }
+#ifdef _WIN32
+    // 常见系统级 JDK 安装位置；Mojang JRE、JAVA_HOME 与 PATH 已在上面覆盖。
+    auto addVendorDirs = [&](const fs::path& base) {
+        std::error_code ec;
+        if (!fsx::isDir(base)) return;
+        for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_directory(ec)) candidates.push_back(it->path() / "bin" / javaBinaryName());
+    };
+    for (const char* key : {"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
+        const std::string base = fsx::env(key);
+        if (base.empty()) continue;
+        for (const char* vendor : {"Java", "Eclipse Adoptium", "Microsoft", "Amazon Corretto", "BellSoft"})
+            addVendorDirs(fsx::fromUtf8(base) / vendor);
+    }
+#else
     if (fsx::isDir("/usr/lib/jvm")) {
         std::error_code ec;
-        for (fs::directory_iterator it("/usr/lib/jvm", ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::directory_iterator it("/usr/lib/jvm", ec), end; !ec && it != end; it.increment(ec))
             if (it->is_directory()) candidates.push_back(it->path() / "bin/java");
-        }
     }
     candidates.push_back("/usr/bin/java");
+#endif
 
     std::vector<JavaInfo> out;
     std::vector<std::string> seen;
@@ -840,7 +961,10 @@ inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
         std::error_code ec;
         fs::path abs = fs::weakly_canonical(p, ec);
         if (ec || !fsx::isFile(p)) continue;
-        std::string key = abs.string();
+        std::string key = fsx::toUtf8(abs);
+#ifdef _WIN32
+        key = toLower(key);
+#endif
         if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
         seen.push_back(key);
         JavaInfo ji;
@@ -849,11 +973,11 @@ inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
             ji.major = jv->major;
             ji.version = jv->version;
         }
-        ji.valid = ji.major > 0 && ::access(p.c_str(), X_OK) == 0;
-        std::string ps = p.string();
+        ji.valid = ji.major > 0 && fsx::isExecutable(p);
+        const std::string ps = fsx::toUtf8(p);
         if (!c.javaPath.empty() && ps == c.javaPath) ji.source = "配置指定";
-        else if (ps.find(l.runtimeDir.string()) != std::string::npos) ji.source = "Mojang JRE";
-        else if (!jh.empty() && ps.rfind(fs::path(jh).string(), 0) == 0) ji.source = "JAVA_HOME";
+        else if (ps.find(fsx::toUtf8(l.runtimeDir)) != std::string::npos) ji.source = "Mojang JRE";
+        else if (!jh.empty() && ps.rfind(fsx::toUtf8(fsx::fromUtf8(jh)), 0) == 0) ji.source = "JAVA_HOME";
         else ji.source = "系统 PATH / JVM";
         out.push_back(ji);
     }
@@ -896,8 +1020,14 @@ inline bool rulesAllow(const JValue* rules, const std::string& arch) {
         const JValue* os = r.find("os");
         if (os && os->isObject()) {
             const JValue* n = os->find("name");
-            std::string name = n ? n->str() : "";
-            if (!name.empty() && name != "linux" && name != "unix" && name != "unknown") match = false;
+            const std::string name = n ? n->str() : "";
+            if (!name.empty()) {
+                bool nameMatches = name == hostOsName() || name == "unknown";
+#ifndef _WIN32
+                nameMatches = nameMatches || name == "unix";
+#endif
+                if (!nameMatches) match = false;
+            }
             const JValue* oa = os->find("arch");
             if (oa && oa->isString()) {
                 std::string a = toLower(oa->str());
@@ -968,7 +1098,7 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     const std::string vid = effectiveVersionId(l, c);
     fs::path vj = l.versionJson(vid);
     auto textRes = fsx::readText(vj);
-    if (!textRes) { m.error = "缺少版本 json: " + vj.string(); return m; }
+    if (!textRes) { m.error = "缺少版本 json: " + fsx::toUtf8(vj); return m; }
     auto parsed = mc264::parseJson(*textRes);
     if (!parsed) { m.error = "版本 json 解析失败: " + parsed.error(); return m; }
     m.json = std::move(*parsed);
@@ -984,9 +1114,7 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     m.javaMajor = jm ? static_cast<int>(jm->number(21)) : 21;
 
     const JValue* libs = m.json.find("libraries");
-    std::vector<std::string> keys = c.arch == "aarch64"
-        ? std::vector<std::string>{"natives-linux-arm64", "natives-linux-aarch64", "natives-linux"}
-        : std::vector<std::string>{"natives-linux", "natives-linux-x86_64"};
+    const std::vector<std::string> keys = nativeClassifiers(c.arch);
     if (libs && libs->isArray()) {
         for (const JValue& lib : libs->array()) {
             if (!libAllowed(lib, c.arch)) continue;
@@ -995,7 +1123,8 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
             const JValue* art = d->find("artifact");
             if (art && art->isObject()) {
                 const JValue* path = art->find("path");
-                if (path && !path->str().empty()) m.classpath.push_back((l.librariesDir / path->str()).string());
+                if (path && !path->str().empty())
+                    m.classpath.push_back(fsx::toUtf8(l.librariesDir / path->str()));
             }
             const JValue* cls = d->find("classifiers");
             if (cls && cls->isObject()) {
@@ -1017,17 +1146,17 @@ inline VersionMeta loadVersion(const Layout& l, const Config& c) {
     std::error_code jec;
     if (!c.profile.empty() || c.fabric) {
         if (fs::exists(ownJar, jec)) {
-            m.classpath.push_back(ownJar.string());
+            m.classpath.push_back(fsx::toUtf8(ownJar));
         } else {
             const fs::path parentJar = l.versionJar(c.version);
             if (!fs::exists(parentJar, jec)) {
-                m.error = "缺少客户端 jar: " + parentJar.string() + "（先下载 " + c.version + "）";
+                m.error = "缺少客户端 jar: " + fsx::toUtf8(parentJar) + "（先下载 " + c.version + "）";
                 return m;
             }
-            m.classpath.push_back(parentJar.string());
+            m.classpath.push_back(fsx::toUtf8(parentJar));
         }
     } else {
-        m.classpath.push_back(ownJar.string());
+        m.classpath.push_back(fsx::toUtf8(ownJar));
     }
     return m;
 }
@@ -1137,6 +1266,22 @@ inline int compareVersions(const std::string& a, const std::string& b) {
                                             const std::function<void(const std::string&)>& onLine,
                                             int timeoutSec) {
     if (args.empty()) return fail("空命令");
+#ifdef _WIN32
+    auto ran = mc264::proc::run(args, timeoutSec);
+    if (onLine) {
+        std::istringstream lines(ran.output);
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) onLine(line);
+        }
+    }
+    if (ran.timedOut) return fail("命令超时: " + args.front());
+    if (!ran.error.empty()) return fail(ran.error);
+    if (ran.exitCode != 0)
+        return fail("命令失败（exit " + std::to_string(ran.exitCode) + "）: " + args.front());
+    return {};
+#else
     int fds[2];
     if (::pipe(fds) != 0) return fail("pipe 失败");
     const pid_t pid = ::fork();
@@ -1201,6 +1346,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
         return fail("命令失败（exit " + std::to_string(code) + "）: " + args.front());
     }
     return {};
+#endif
 }
 
 // FML 靠客户端 jar 的 MANIFEST 里 Minecraft-Dists / Minecraft-Dist 判断它能不能当客户端用；
@@ -1221,7 +1367,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
         }
     }
     mc264::zip::Archive ar;
-    if (auto r = ar.openFile(jar); !r) return fail("打开 " + jar.string() + " 失败: " + r.error());
+    if (auto r = ar.openFile(jar); !r) return fail("打开 " + fsx::toUtf8(jar) + " 失败: " + r.error());
     fs::path tmp = jar;
     tmp += ".rewrite";
     mc264::zip::Writer w;
@@ -1254,13 +1400,13 @@ inline int compareVersions(const std::string& a, const std::string& b) {
 #endif
     }
     ar.close();
-    if (!seenManifest) return fail("jar 里没有 META-INF/MANIFEST.MF: " + jar.string());
+    if (!seenManifest) return fail("jar 里没有 META-INF/MANIFEST.MF: " + fsx::toUtf8(jar));
     if (auto r = w.finish(); !r) return r;
     std::error_code ec;
     fs::rename(tmp, jar, ec);
     if (ec) {
         fs::remove(tmp, ec);
-        return fail("替换 patched jar 失败: " + jar.string());
+        return fail("替换 patched jar 失败: " + fsx::toUtf8(jar));
     }
     return {};
 }
@@ -1320,7 +1466,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
         std::ofstream out(lzma, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(lzmaRes->data()),
                   static_cast<std::streamsize>(lzmaRes->size()));
-        if (!out) return fail("写 client.lzma 失败: " + lzma.string());
+        if (!out) return fail("写 client.lzma 失败: " + fsx::toUtf8(lzma));
     }
     ar.close();
 
@@ -1370,8 +1516,8 @@ inline int compareVersions(const std::string& a, const std::string& b) {
 
     // 3) 需要 Java 来跑 installertools
     JavaInfo java;
-    if (!c.javaPath.empty() && fsx::isFile(c.javaPath)) {
-        java.path = c.javaPath;
+    if (!c.javaPath.empty() && fsx::isFile(fsx::fromUtf8(c.javaPath))) {
+        java.path = fsx::fromUtf8(c.javaPath);
         java.valid = true;
         if (auto v = captureJavaVersion(java.path)) {
             java.major = v->major;
@@ -1394,16 +1540,16 @@ inline int compareVersions(const std::string& a, const std::string& b) {
     if (auto r = fsx::makeDirs(patched.parent_path()); !r) return fail(r.error());
     if (note) note("生成 NeoForge patched 客户端 jar（installertools）");
     const std::vector<std::string> toolArgs = {
-        java.path.string(), "-jar", toolPath->string(),
+        fsx::toUtf8(java.path), "-jar", fsx::toUtf8(*toolPath),
         "--task", "PROCESS_MINECRAFT_JAR", "--no-mod-manifest",
-        "--input", l.versionJar(mc).string(),
-        "--output", patched.string(),
-        "--extract-libraries-to", l.librariesDir.string() + "/",
-        "--apply-patches", lzma.string(),
+        "--input", fsx::toUtf8(l.versionJar(mc)),
+        "--output", fsx::toUtf8(patched),
+        "--extract-libraries-to", fsx::toUtf8(l.librariesDir) + "/",
+        "--apply-patches", fsx::toUtf8(lzma),
     };
     if (auto r = runToolCaptured(toolArgs, note ? note : std::function<void(const std::string&)>{}, 300); !r)
         return fail("生成 patched 客户端失败: " + r.error());
-    if (!fsx::isFile(patched)) return fail("installertools 没有产出 " + patched.string());
+    if (!fsx::isFile(patched)) return fail("installertools 没有产出 " + fsx::toUtf8(patched));
     if (auto r = addMinecraftDistAttributes(patched, "client"); !r)
         return fail("给 patched jar 补 Minecraft-Dists 失败: " + r.error());
 
@@ -1478,7 +1624,7 @@ inline int compareVersions(const std::string& a, const std::string& b) {
     c.version = mc;
     c.profile = "neoforge";
     c.fabric = false;
-    if (note) note("NeoForge " + ver + " 已写入 " + target.filename().string());
+    if (note) note("NeoForge " + ver + " 已写入 " + fsx::toUtf8(target.filename()));
     return target;
 }
 
@@ -1498,13 +1644,15 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
     const Status wr = l.writable();
     add("路径安全", wr.has_value(), wr ? "游戏目录与配置目录均在允许的沙箱内" : wr.error());
 
-    std::string machine;
+    std::string machine = detectArch();
+#ifndef _WIN32
     struct utsname u{};
     if (uname(&u) == 0) machine = u.machine;
+#endif
     add("系统架构", c.arch == detectArch(), machine + " / 目标 " + c.arch);
 
-    int mem = systemMemoryMb();
-    add("物理内存", mem >= 2048, mem ? std::to_string(mem) + " MB" : "无法读取 /proc/meminfo");
+    const int mem = systemMemoryMb();
+    add("物理内存", mem >= 2048, mem ? std::to_string(mem) + " MB" : "无法读取系统物理内存");
 
     uint64_t disk = freeDiskMb(l.appDir);
     add("可用磁盘", disk >= 2048, std::to_string(disk) + " MB");
@@ -1519,21 +1667,28 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
 
     add("版本 json", vm.ok(), vm.ok() ? vm.id + " / " + vm.mainClass : vm.error);
     fs::path jar = l.versionJar(c.fabric ? c.version + "+fabric" : c.version);
-    add("客户端 jar", fsx::isFile(jar), jar.string());
+    add("客户端 jar", fsx::isFile(jar), fsx::toUtf8(jar));
     fs::path idx2 = l.assetsDir / "indexes" / ((vm.ok() ? vm.assetIndex : c.version) + ".json");
-    add("资源索引", fsx::isFile(idx2), idx2.string());
+    add("资源索引", fsx::isFile(idx2), fsx::toUtf8(idx2));
 
     size_t missing = 0;
-    for (const auto& p : vm.classpath) if (!fsx::isFile(fs::path(p))) ++missing;
+    for (const auto& p : vm.classpath) if (!fsx::isFile(fsx::fromUtf8(p))) ++missing;
     add("依赖库", vm.ok() && missing == 0,
         vm.ok() ? "共 " + std::to_string(vm.classpath.size()) + " 项，缺失 " + std::to_string(missing)
                 : "版本 json 未就绪");
 
     bool nativesOk = !vm.nativeJars.empty();
     for (const auto& p : vm.nativeJars) if (!fsx::isFile(p)) nativesOk = false;
-    add("Linux natives", nativesOk,
-        vm.nativeJars.empty() ? "版本 json 里没有 natives-linux classifier" : std::to_string(vm.nativeJars.size()) + " 个 natives jar");
+    add(std::string(hostOsName()) + " natives", nativesOk,
+        vm.nativeJars.empty() ? "版本 json 里没有当前平台的 natives classifier"
+                              : std::to_string(vm.nativeJars.size()) + " 个 natives jar");
 
+#ifdef _WIN32
+    wchar_t systemDir[MAX_PATH]{};
+    const bool gl = GetSystemDirectoryW(systemDir, MAX_PATH) > 0 &&
+                    fsx::isFile(fs::path(systemDir) / "opengl32.dll");
+    add("图形/音频", gl, gl ? "Windows OpenGL 与系统音频后端可用" : "找不到系统 opengl32.dll");
+#else
     auto hasLib = [](const char* name) {
         std::vector<fs::path> dirs = {"/usr/lib64", "/usr/lib", "/lib64", "/lib"};
         for (const auto& d : dirs) if (fsx::isFile(d / name)) return true;
@@ -1545,11 +1700,19 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
     add("图形/音频库", gl && x11 && al,
         std::string("libGL ") + (gl ? "✓" : "✗") + " · libX11 " + (x11 ? "✓" : "✗") +
         " · libasound " + (al ? "✓" : "✗"));
+#endif
 
     if (checkNetwork) {
+        const std::string url = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+#ifdef _WIN32
+        const fs::path probe = l.configDir / "cache" / "network-probe.json";
+        auto fetched = mc264::dl::curlGet(url, probe, 8);
+        std::error_code ec;
+        fs::remove(probe, ec);
+        add("官方下载源", fetched.has_value(), fetched ? "连接成功" : fetched.error().message);
+#else
         std::vector<std::string> a = {"curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
-                                      "--max-time", "8",
-                                      "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"};
+                                      "--max-time", "8", url};
         std::vector<char*> av;
         for (auto& s : a) av.push_back(s.data());
         av.push_back(nullptr);
@@ -1572,6 +1735,7 @@ inline std::vector<CheckItem> compatibility(const Layout& l, const Config& c,
         int st = 0;
         while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
         add("官方下载源", std::string(b) == "200", "HTTP " + std::string(b));
+#endif
     }
     return out;
 }
@@ -1596,14 +1760,20 @@ struct LaunchPlan {
             const std::string& name = e.name;
             const std::size_t slash = name.find_last_of('/');
             const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+#ifdef _WIN32
+            if (!base.ends_with(".dll")) continue;
+#elif defined(__APPLE__)
+            if (base.find(".dylib") == std::string::npos && !base.ends_with(".jnilib")) continue;
+#else
             if (base.find(".so") == std::string::npos) continue;
+#endif
             auto data = ar.read(e);
             if (!data) continue;
             const fs::path out = dir / base;
             std::ofstream f(out, std::ios::binary);
             if (f) f.write(reinterpret_cast<const char*>(data->data()),
                            static_cast<std::streamsize>(data->size()));
-            ::chmod(out.c_str(), 0755);
+            fsx::setMode(out, 0755);
         }
     }
     return {};
@@ -1631,11 +1801,11 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     p.workDir = isolated;
 
     for (const auto& s : vm.classpath) {
-        if (!p.classpath.empty()) p.classpath += ":";
+        if (!p.classpath.empty()) p.classpath += classpathSeparator();
         p.classpath += s;
     }
     p.mainClass = vm.mainClass;
-    p.argv.push_back(java.path.string());
+    p.argv.push_back(fsx::toUtf8(java.path));
     if (!c.autoMemory) {  // 自动模式下不传 -Xmx/-Xms，让 JVM 按物理内存自己定
         if (c.minMemoryMb > 0) p.argv.push_back(c.xmsString());
         p.argv.push_back(c.xmxString());
@@ -1645,11 +1815,11 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     // Forge / NeoForge 的 version json 自带 arguments.jvm / game（占位符按官方约定展开）
     const std::map<std::string, std::string> vars = {
         {"classpath", p.classpath},
-        {"classpath_separator", ":"},
-        {"library_directory", l.librariesDir.string()},
+        {"classpath_separator", std::string(1, classpathSeparator())},
+        {"library_directory", fsx::toUtf8(l.librariesDir)},
         {"version_name", vm.id},
-        {"game_directory", isolated.string()},
-        {"assets_root", l.assetsDir.string()},
+        {"game_directory", fsx::toUtf8(isolated)},
+        {"assets_root", fsx::toUtf8(l.assetsDir)},
         {"assets_index_name", vm.assetIndex},
         {"auth_player_name", c.username.empty() ? "Player" : c.username},
         {"auth_access_token", "0"},
@@ -1659,25 +1829,26 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         {"launcher_name", "mc264"},
         {"launcher_version", "26.3"},
         {"user_properties", "{}"},
-        {"game_assets", (l.assetsDir / "virtual" / "legacy").string()},
+        {"game_assets", fsx::toUtf8(l.assetsDir / "virtual" / "legacy")},
         {"resolution_width", "854"},
         {"resolution_height", "480"},
     };
     for (const auto& a : versionArguments(vm.json, "jvm", c.arch))
         p.argv.push_back(expandLaunchArg(a, vars));
 
-    p.argv.push_back("-Djava.library.path=" + natives.string());
-    p.argv.push_back("-Dorg.lwjgl.librarypath=" + natives.string());
-    p.argv.push_back("-Djna.tmpdir=" + natives.string());
-    p.argv.push_back("-Dio.netty.native.workdir=" + natives.string());
+    const std::string nativePath = fsx::toUtf8(natives);
+    p.argv.push_back("-Djava.library.path=" + nativePath);
+    p.argv.push_back("-Dorg.lwjgl.librarypath=" + nativePath);
+    p.argv.push_back("-Djna.tmpdir=" + nativePath);
+    p.argv.push_back("-Dio.netty.native.workdir=" + nativePath);
     p.argv.push_back("-cp");
     p.argv.push_back(p.classpath);
     p.argv.push_back(vm.mainClass);
     p.argv.insert(p.argv.end(), {
         "--username", c.username.empty() ? "Player" : c.username,
         "--version", vm.id,
-        "--gameDir", isolated.string(),
-        "--assetsDir", l.assetsDir.string(),
+        "--gameDir", fsx::toUtf8(isolated),
+        "--assetsDir", fsx::toUtf8(l.assetsDir),
         "--assetIndex", vm.assetIndex,
         "--language", c.language.empty() ? detectSystemLanguage() : c.language,
         "--accessToken", "0",
@@ -1696,7 +1867,7 @@ inline std::vector<std::string> availableVersions(const Layout& l) {
     std::error_code ec;
     for (fs::directory_iterator it(l.versionsDir, ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_directory()) continue;
-        std::string name = it->path().filename().string();
+        std::string name = fsx::toUtf8(it->path().filename());
         if (fsx::isFile(it->path() / (name + ".json"))) out.push_back(name);
     }
     std::sort(out.begin(), out.end());
@@ -1842,9 +2013,7 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     auto addLibraries = [&](std::vector<mc264::dl::Task>& tasks, const JValue& vj,
                             bool include) {
         if (!include) return;
-        const std::vector<std::string> keys = c.arch == "aarch64"
-            ? std::vector<std::string>{"natives-linux-arm64", "natives-linux-aarch64", "natives-linux"}
-            : std::vector<std::string>{"natives-linux", "natives-linux-x86_64"};
+        const std::vector<std::string> keys = nativeClassifiers(c.arch);
         const JValue* libs = vj.find("libraries");
         if (!libs || !libs->isArray()) return;
         for (const JValue& lib : libs->array()) {
@@ -2028,7 +2197,9 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
     // 所以：arm64 的 Linux 没有官方运行时（跳过，用系统 Java）；
     //       macOS 是 mac-os-arm64 / mac-os —— 原来写死 "linux" 会让 mac 永远装不上 JRE。
     std::string rtKey;
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    rtKey = c.arch == "aarch64" ? "windows-arm64" : "windows-x64";
+#elif defined(__APPLE__)
     rtKey = c.arch == "aarch64" ? "mac-os-arm64" : "mac-os";
 #else
     rtKey = c.arch == "aarch64" ? "" : "linux";
@@ -2084,8 +2255,8 @@ inline DownloadResult downloadAll(const Layout& l, const Config& c,
             }
         }
         run("runtime", tasks, true);
-        fs::path java = rtRoot / "bin" / "java";
-        if (fsx::isFile(java)) ::chmod(java.c_str(), 0755);
+        fs::path java = rtRoot / "bin" / javaBinaryName();
+        if (fsx::isFile(java)) fsx::setMode(java, 0755);
     }
 
     return finish();
@@ -2111,10 +2282,10 @@ inline std::vector<LocalEntry> listEntries(const fs::path& dir) {
         LocalEntry e;
         e.path = it->path();
         e.isDir = it->is_directory(ec);
-        e.name = e.path.filename().string();
+        e.name = fsx::toUtf8(e.path.filename());
         if (!e.isDir && e.path.extension() == ".disabled") {
             e.enabled = false;
-            e.name = e.path.stem().string();
+            e.name = fsx::toUtf8(e.path.stem());
         }
         if (!e.isDir) e.size = static_cast<uint64_t>(fs::file_size(e.path, ec));
         out.push_back(std::move(e));
@@ -2126,13 +2297,17 @@ inline std::vector<LocalEntry> listEntries(const fs::path& dir) {
 
 // 启用/禁用：filename <-> filename.disabled
 [[nodiscard]] inline Status setEntryEnabled(const fs::path& p, bool on) {
-    const std::string cur = p.string();
     const bool isDisabled = p.extension() == ".disabled";
     if (on && !isDisabled) return {};
     if (!on && isDisabled) return {};
-    const fs::path target =
-        on ? fs::path(cur.substr(0, cur.size() - std::string(".disabled").size()))
-           : fs::path(cur + ".disabled");
+    fs::path target = p;
+    if (on) {
+        const std::string name = fsx::toUtf8(p.filename());
+        target = p.parent_path() / fsx::fromUtf8(
+            name.substr(0, name.size() - std::string(".disabled").size()));
+    } else {
+        target += ".disabled";
+    }
     std::error_code ec;
     fs::rename(p, target, ec);
     if (ec) return fail("重命名失败: " + ec.message());
@@ -2147,7 +2322,7 @@ inline std::vector<LocalEntry> listEntries(const fs::path& dir) {
     if (safe.empty()) safe = "mc264";
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
-    localtime_r(&t, &tmv);
+    (void)fsx::localTime(t, tmv);
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tmv);
     return noteDir / ("launch-" + safe + "-" + buf + ".log");
@@ -2196,18 +2371,14 @@ inline fs::path trashRoot(const Layout& l) { return l.gameDir / "trash"; }
 inline std::string trashStamp() {
     const std::time_t t = std::time(nullptr);
     std::tm tmv{};
-    localtime_r(&t, &tmv);
+    (void)fsx::localTime(t, tmv);
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tmv);
     return buf;
 }
 
 inline bool pathInside(const fs::path& child, const fs::path& parent) {
-    std::error_code ec;
-    const std::string c = fs::absolute(child, ec).lexically_normal().string();
-    const std::string p = fs::absolute(parent, ec).lexically_normal().string();
-    if (c == p) return true;
-    return c.size() > p.size() && c.compare(0, p.size(), p) == 0 && c[p.size()] == '/';
+    return mc264::safe::isUnder(mc264::safe::normalize(child), mc264::safe::normalize(parent));
 }
 
 // 挪进回收站；成功返回落点（trash/<时间戳>/data/<名字>）
@@ -2224,7 +2395,7 @@ inline bool pathInside(const fs::path& child, const fs::path& parent) {
     if (auto r = fsx::makeDirs(dir / "data"); !r) return fail(r.error());
     {
         std::ofstream o(dir / "origin.txt");
-        o << fs::absolute(src).parent_path().string() << "\n";
+        o << fsx::toUtf8(fs::absolute(src).parent_path()) << "\n";
     }
     const fs::path target = dir / "data" / src.filename();
     fs::rename(src, target, ec);
@@ -2254,21 +2425,18 @@ inline std::vector<TrashItem> listTrash(const fs::path& root) {
         if (!it->is_directory(ec)) continue;
         TrashItem t;
         t.dir = it->path();
-        t.when = t.dir.filename().string();
+        t.when = fsx::toUtf8(t.dir.filename());
         std::error_code ec2;
-        for (fs::directory_iterator dit(t.dir / "data", ec2), dend; !ec2 && dit != dend;
-             dit.increment(ec2)) {
-            t.payload = dit->path();
-            break;
-        }
+        const fs::directory_iterator dit(t.dir / "data", ec2), dend;
+        if (!ec2 && dit != dend) t.payload = dit->path();
         if (t.payload.empty()) continue;   // 目录被手工改坏就跳过，不删它
-        t.name = t.payload.filename().string();
+        t.name = fsx::toUtf8(t.payload.filename());
         t.isDir = fs::is_directory(t.payload, ec2);
         t.size = t.isDir ? fsx::dirSize(t.payload) : fsx::fileSize(t.payload);
         std::string origin;
         if (auto r = fsx::readText(t.dir / "origin.txt"); r) origin = std::move(*r);
         while (!origin.empty() && (origin.back() == '\n' || origin.back() == '\r')) origin.pop_back();
-        if (!origin.empty()) t.origin = fs::path(origin);
+        if (!origin.empty()) t.origin = fsx::fromUtf8(origin);
         t.original = t.origin.empty() ? t.payload : t.origin / t.name;
         out.push_back(std::move(t));
     }
@@ -2285,8 +2453,8 @@ inline std::vector<TrashItem> listTrash(const fs::path& root) {
     if (auto r = fsx::makeDirs(destDir); !r) return fail(r.error());
     fs::path dest = destDir / item.name;
     for (int i = 2; fs::exists(dest, ec); ++i) {
-        const std::string stem = item.payload.stem().string();
-        const std::string ext = item.payload.extension().string();
+        const std::string stem = fsx::toUtf8(item.payload.stem());
+        const std::string ext = fsx::toUtf8(item.payload.extension());
         dest = destDir / (stem + " (" + std::to_string(i) + ")" + ext);
     }
     fs::rename(item.payload, dest, ec);
@@ -2347,14 +2515,18 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
 
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
-    localtime_r(&t, &tmv);
+    (void)fsx::localTime(t, tmv);
     char when[32];
     std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tmv);
 
+#ifdef _WIN32
+    const std::string sys = "Windows " + detectArch();
+#else
     struct utsname u{};
     const std::string sys = uname(&u) == 0
                                 ? std::string(u.sysname) + " " + u.release + " " + u.machine
                                 : "(未知)";
+#endif
 
     std::ostringstream out;
     out << "mc264 崩溃摘要\n"
@@ -2362,7 +2534,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
         << "版本   : " << versionTag << "\n"
         << "退出码 : " << exitCode << "\n"
         << "系统   : " << sys << "\n"
-        << "游戏目录: " << l.gameDir.string() << "\n";
+        << "游戏目录: " << fsx::toUtf8(l.gameDir) << "\n";
 
     auto addFile = [&out](const fs::path& p, const char* title) {
         std::error_code ec;
@@ -2371,7 +2543,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
         if (!textRes) return;
         const std::string& text = *textRes;
         const std::string tail = tailLines(text, 200);
-        out << "\n===== " << title << ": " << p.string();
+        out << "\n===== " << title << ": " << fsx::toUtf8(p);
         if (tail.size() < text.size()) out << "（只保留最后 200 行）";
         out << " =====\n" << tail << "\n";
     };
@@ -2382,7 +2554,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
     for (const fs::path& dir : {vdir, l.gameDir, l.gameDir / "logs"}) {
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            if (it->path().filename().string().rfind("hs_err", 0) == 0) addFile(it->path(), "JVM 崩溃日志");
+            if (fsx::toUtf8(it->path().filename()).rfind("hs_err", 0) == 0) addFile(it->path(), "JVM 崩溃日志");
         }
     }
     {
@@ -2406,7 +2578,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
     const fs::path outPath = noteDir / ("crash-" + safe + "-" + stamp + ".txt");
     {
         std::ofstream o(outPath);
-        if (!o) return fail("写不了 " + outPath.string());
+        if (!o) return fail("写不了 " + fsx::toUtf8(outPath));
         o << out.str();
     }
 
@@ -2414,7 +2586,7 @@ inline std::string tailLines(const std::string& text, std::size_t keep) {
     std::vector<fs::path> reports;
     std::error_code ec;
     for (fs::directory_iterator it(noteDir, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        const std::string name = fsx::toUtf8(it->path().filename());
         if (it->is_regular_file(ec) && name.rfind("crash-", 0) == 0 && it->path().extension() == ".txt")
             reports.push_back(it->path());
     }
@@ -2443,7 +2615,7 @@ inline std::string effectiveGameLanguage(const Config& c) {
     std::error_code ec;
     if (fs::is_regular_file(f, ec)) {
         std::ifstream in(f);
-        if (!in) return fail("读不了 " + f.string());
+        if (!in) return fail("读不了 " + fsx::toUtf8(f));
         std::string line;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -2456,7 +2628,7 @@ inline std::string effectiveGameLanguage(const Config& c) {
     }
     if (!replaced) lines.push_back("lang:" + std::string(lang));
     std::ofstream out(f, std::ios::trunc);
-    if (!out) return fail("写不了 " + f.string());
+    if (!out) return fail("写不了 " + fsx::toUtf8(f));
     for (const auto& l : lines) out << l << '\n';
 
     return {};

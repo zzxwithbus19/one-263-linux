@@ -68,7 +68,7 @@ bool parseArgs(int argc, char** argv, Args& a, std::string& msg) {
         if (k == "--mc-dir") {
             const char* v = need("--mc-dir");
             if (!v) return false;
-            a.mcDir = v;
+            a.mcDir = mc264::fsx::fromUtf8(v);
         } else if (k == "--version") {
             const char* v = need("--version");
             if (!v) return false;
@@ -116,7 +116,7 @@ bool parseArgs(int argc, char** argv, Args& a, std::string& msg) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int downloaderMain(int argc, char** argv) {
     Args a;
     std::string argErr;
     if (!parseArgs(argc, argv, a, argErr)) {
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     }
 
     const fs::path root = a.mcDir.parent_path().empty() ? fs::path(".") : a.mcDir.parent_path();
-    mc264::core::Layout l = mc264::core::Layout::at(root, a.mcDir.string());
+    mc264::core::Layout l = mc264::core::Layout::at(root, mc264::fsx::toUtf8(a.mcDir));
     if (auto r = l.ensure(); !r) {
         std::cerr << "创建目录失败: " << r.error() << "\n";
         return 2;
@@ -198,3 +198,19 @@ int main(int argc, char** argv) {
               << "\"}\n";
     return result.ok ? 0 : 1;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> utf8;
+    std::vector<char*> args;
+    utf8.reserve(argc);
+    args.reserve(argc + 1);
+    for (int i = 0; i < argc; ++i) utf8.push_back(mc264::proc::narrow(argv[i]));
+    for (auto& arg : utf8) args.push_back(arg.data());
+    args.push_back(nullptr);
+    return downloaderMain(argc, args.data());
+}
+#else
+int main(int argc, char** argv) { return downloaderMain(argc, argv); }
+#endif

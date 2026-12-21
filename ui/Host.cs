@@ -9,6 +9,7 @@ namespace Mc264.Launcher;
 /// </summary>
 internal static class Host
 {
+    public static bool IsWindows => OperatingSystem.IsWindows();
     public static bool IsMac => OperatingSystem.IsMacOS();
     public static bool IsLinux => OperatingSystem.IsLinux();
 
@@ -16,13 +17,17 @@ internal static class Host
     /// 字体链。macOS 自带 SF Mono / PingFang，Linux 上才轮到 Noto / DejaVu；
     /// 列表按顺序回退，全都没有时 Avalonia 用系统默认字体兜底。
     /// </summary>
-    public static readonly FontFamily Mono = new(IsMac
-        ? "SF Mono, Menlo, Monaco, monospace"
-        : "Noto Sans Mono, DejaVu Sans Mono, monospace");
+    public static readonly FontFamily Mono = new(IsWindows
+        ? "Cascadia Mono, Consolas, monospace"
+        : IsMac
+            ? "SF Mono, Menlo, Monaco, monospace"
+            : "Noto Sans Mono, DejaVu Sans Mono, monospace");
 
-    public static readonly FontFamily Sans = new(IsMac
-        ? "PingFang SC, SF Pro Text, Helvetica Neue, sans-serif"
-        : "Noto Sans CJK SC, Noto Sans, DejaVu Sans, sans-serif");
+    public static readonly FontFamily Sans = new(IsWindows
+        ? "Microsoft YaHei UI, Segoe UI, sans-serif"
+        : IsMac
+            ? "PingFang SC, SF Pro Text, Helvetica Neue, sans-serif"
+            : "Noto Sans CJK SC, Noto Sans, DejaVu Sans, sans-serif");
 
     /// <summary>用系统默认程序打开路径或 URL（macOS: open，Linux: xdg-open）。</summary>
     public static void Open(string target)
@@ -30,6 +35,12 @@ internal static class Host
         if (string.IsNullOrWhiteSpace(target)) return;
         try
         {
+            if (IsWindows)
+            {
+                // 资源管理器、浏览器和协议关联都交给 Windows shell。
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                return;
+            }
             var opener = IsMac ? "open" : "xdg-open";
             var psi = new ProcessStartInfo(opener) { UseShellExecute = false };
             psi.ArgumentList.Add(target);
@@ -37,7 +48,7 @@ internal static class Host
         }
         catch
         {
-            // 没有 open / xdg-open 就算了，不该为这个弹错误
+            // 系统没有对应打开器时静默失败，不该为这个弹错误
         }
     }
 

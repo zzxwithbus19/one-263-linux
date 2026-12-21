@@ -42,6 +42,8 @@ internal static class ThemeProbe
             var primary = ReadTomlPrimary(path);
             if (primary is not null) return new("palette", path, primary);
         }
+        if (OperatingSystem.IsWindows() && WindowsAccent() is { } windows)
+            return new("windows", "系统强调色", windows);
         // macOS：系统设置 → 外观 → 强调色（Nyxuri 之类色板在上一步已经先命中了）
         if (Host.IsMac)
             return MacAccent() is { } mac ? new("macos", "系统强调色", mac) : new("fallback", "默认蓝", null);
@@ -117,6 +119,23 @@ internal static class ThemeProbe
             int.TryParse(idx.Trim(), out var i) && MacAccents.TryGetValue(i, out var hex))
             return Color.Parse(hex);
         return Color.Parse("#007aff");
+    }
+
+    // DWM AccentColor 是 0xAABBGGRR；系统未开启颜色同步时读不到，退回默认蓝。
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static Color? WindowsAccent()
+    {
+        try
+        {
+            if (Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null) is not int abgr)
+                return null;
+            return Color.FromRgb((byte)abgr, (byte)(abgr >> 8), (byte)(abgr >> 16));
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static byte Channel(double v) => (byte)Math.Round(Math.Clamp(v, 0, 1) * 255);

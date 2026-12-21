@@ -63,10 +63,11 @@ public sealed class LaunchPage : UserControl, IRefreshable
             Card("版本", _version),
             Card("Java", Look.V(4, _java, _javaNote)),
             Card("内存", Look.V(6, _autoMem, Look.H(8, _mem, _memLabel))),
+            Card("玩家名", _user),
         };
-        // Wayland / XWayland 是 Linux 的选项；macOS 上整块「显示方式」卡片不显示
+        // Wayland / XWayland 只在 Linux 上出现。
         if (Host.IsLinux)
-            cards.Add(Card("显示方式", Look.V(8, _display, _user)));
+            cards.Add(Card("显示方式", _display));
         cards.Add(Look.H(10, _launch, _stop, _state));
         var left = Look.V(12, cards.ToArray());
 

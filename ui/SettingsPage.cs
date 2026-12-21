@@ -97,12 +97,18 @@ public sealed class SettingsPage : UserControl, IRefreshable
     private static string CorePath()
     {
         try { return Core.Bin; }
-        catch (CoreException) { return "未找到 mc264-core（先 make，或 MC264_CORE=<路径>）"; }
+        catch (CoreException)
+        {
+            return Host.IsWindows
+                ? "未找到 mc264-core.exe（先运行 pwsh -File build-win.ps1，或设置 MC264_CORE）"
+                : "未找到 mc264-core（先 make core，或 MC264_CORE=<路径>）";
+        }
     }
 
     /// <summary>会话一行：macOS 是 Quartz，Linux 才分 Wayland / X11。</summary>
     private static string SessionNote()
     {
+        if (Host.IsWindows) return "Windows · Win32";
         if (Host.IsMac)
         {
             var (_, version, build) = Host.MacSystem();

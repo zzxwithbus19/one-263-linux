@@ -20,6 +20,9 @@
 #include "fs_util.hpp"
 #include "result.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <cwctype>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -37,11 +40,22 @@ inline fs::path normalize(const fs::path& p) {
     return can.lexically_normal();
 }
 
-// p == root 或 p 在 root 之下
+inline bool sameComponent(const fs::path& a, const fs::path& b) {
+#ifdef _WIN32
+    const std::wstring x = a.native(), y = b.native();
+    return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](wchar_t c, wchar_t d) {
+        return std::towlower(c) == std::towlower(d);
+    });
+#else
+    return a == b;
+#endif
+}
+
+// p == root 或 p 在 root 之下；Windows NTFS 路径比较不区分大小写。
 inline bool isUnder(const fs::path& p, const fs::path& root) {
     auto pit = p.begin(), rend = root.end();
     for (auto rit = root.begin(); rit != rend; ++rit, ++pit) {
-        if (pit == p.end() || *pit != *rit) return false;
+        if (pit == p.end() || !sameComponent(*pit, *rit)) return false;
     }
     return true;
 }
@@ -53,6 +67,13 @@ inline bool isUnder(const fs::path& p, const fs::path& root) {
 inline const std::vector<fs::path>& critical() {
     static const std::vector<fs::path> v = [] {
         std::vector<fs::path> out;
+#ifdef _WIN32
+        for (const char* key : {"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"}) {
+            const std::string value = mc264::fsx::env(key);
+            if (!value.empty()) out.push_back(mc264::fsx::fromUtf8(value));
+        }
+        if (out.empty()) out.emplace_back("C:\\Windows");
+#else
         for (const char* p : {"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32",
                               "/libx32", "/boot", "/dev", "/proc", "/sys", "/root", "/var",
                               "/opt", "/run", "/srv", "/mnt", "/media", "/selinux"}) {
@@ -62,23 +83,31 @@ inline const std::vector<fs::path>& critical() {
             const fs::path real = fs::weakly_canonical(raw, ec);
             if (!ec && real != raw) out.push_back(real);
         }
+#endif
         return out;
     }();
     return v;
 }
 inline bool isCritical(const fs::path& abs) {
+#ifdef _WIN32
+    if (abs == abs.root_path()) return true;
+#else
     if (abs == fs::path("/")) return true;
+#endif
     for (const auto& b : critical()) if (isUnder(abs, b)) return true;
     return false;
 }
-// 黑名单 = 系统关键路径 + /home 及其子目录
 inline bool isBlocked(const fs::path& abs) {
+#ifdef _WIN32
+    return isCritical(abs);
+#else
     return isCritical(abs) || isUnder(abs, fs::path("/home"));
+#endif
 }
 
 inline fs::path defaultSandboxRoot(const char* argv0 = nullptr) {
     std::string env = mc264::fsx::env("MC264_SANDBOX_ROOT");
-    if (!env.empty()) return normalize(fs::path(env));
+    if (!env.empty()) return normalize(mc264::fsx::fromUtf8(env));
     // 锚点必须是仓库里真实存在的文件：旧版探测 src/build_263.cpp（早已改名/不存在），
     // 导致“向上找项目根”永远失败、静默退化成 current_path()。
     auto probe = [](fs::path p) -> fs::path {
@@ -91,7 +120,7 @@ inline fs::path defaultSandboxRoot(const char* argv0 = nullptr) {
         return {};
     };
     if (argv0) {
-        fs::path r = probe(fs::absolute(argv0).parent_path());
+        fs::path r = probe(fs::absolute(mc264::fsx::fromUtf8(argv0)).parent_path());
         if (!r.empty()) return normalize(r);
     }
     fs::path r = probe(fs::current_path());
@@ -120,21 +149,21 @@ inline Policy policyFromEnv(const char* argv0 = nullptr) {
     fs::path abs = normalize(target);
     fs::path root = normalize(pol.sandboxRoot);
     if (isCritical(root))
-        return mc264::fail("沙箱根目录本身是系统敏感路径: " + root.string());
+        return mc264::fail("沙箱根目录本身是系统敏感路径: " + mc264::fsx::toUtf8(root));
     if (isUnder(abs, root)) return abs;
     for (const auto& extra : pol.extraRoots)
         if (isUnder(abs, normalize(extra))) return abs;
     if (isBlocked(abs))
-        return mc264::fail("拒绝写入受保护目录: " + abs.string() +
-                           "（/、/home、/etc 等系统敏感路径一律禁用）");
+        return mc264::fail("拒绝写入受保护目录: " + mc264::fsx::toUtf8(abs) +
+                           "（系统目录和盘符根目录一律禁用）");
     if (!pol.allowOutside)
-        return mc264::fail("输出超出沙箱根目录 " + root.string() +
+        return mc264::fail("输出超出沙箱根目录 " + mc264::fsx::toUtf8(root) +
                            "；可设置 MC264_SANDBOX_ROOT 或 MC264_ALLOW_OUTSIDE=1");
     return abs;
 }
 
 inline std::string describe(const Policy& p) {
-    return "沙箱根=" + normalize(p.sandboxRoot).string() +
+    return "沙箱根=" + mc264::fsx::toUtf8(normalize(p.sandboxRoot)) +
            (p.allowOutside ? " | 允许沙箱外非敏感路径" : " | 仅限沙箱内");
 }
 

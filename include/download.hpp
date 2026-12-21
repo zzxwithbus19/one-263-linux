@@ -1,5 +1,5 @@
 // download.hpp -- 用系统 curl 下载文件 + 自实现 SHA1 校验 + 并发任务池
-// 只依赖: C++26 标准库、POSIX、系统 curl CLI
+// 只依赖: C++ 标准库、操作系统进程 API、系统 curl CLI
 //
 // 取消模型：全链路用 std::stop_token（可拷贝、轻量、语义标准），
 // 线程池用 std::jthread，作用域结束自动 request_stop + join。
@@ -7,6 +7,7 @@
 
 #include "fs_util.hpp"
 #include "mini_json.hpp"
+#include "process.hpp"
 #include "result.hpp"
 
 #include <algorithm>
@@ -21,19 +22,16 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <inplace_vector>
 #include <mutex>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <sys/wait.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
-
-#if !defined(__cpp_lib_inplace_vector) || __cpp_lib_inplace_vector < 202406L
-#  error "需要 libstdc++ 16 的 <inplace_vector>（Debian 14 / GCC 16.2+）"
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace mc264::dl {
@@ -61,8 +59,8 @@ class Sha1 {
 public:
     Sha1() { reset(); }
     // 流式状态：拷贝会静默复制“半个摘要”，直接禁掉
-    Sha1(const Sha1&) = delete("Sha1 是流式状态，拷贝会静默复制半个摘要");
-    Sha1& operator=(const Sha1&) = delete("Sha1 是流式状态，拷贝会静默复制半个摘要");
+    Sha1(const Sha1&) = delete;
+    Sha1& operator=(const Sha1&) = delete;
 
     void reset() {
         h_[0] = 0x67452301; h_[1] = 0xEFCDAB89; h_[2] = 0x98BADCFE;
@@ -108,7 +106,7 @@ public:
 
     [[nodiscard]] static Result<std::string> ofFile(const fs::path& p) {
         std::ifstream in(p, std::ios::binary);
-        if (!in) return mc264::fail("无法读取 " + p.string());
+        if (!in) return mc264::fail("无法读取 " + mc264::fsx::toUtf8(p));
         Sha1 s;
         std::vector<std::uint8_t> buf(1 << 20);
         while (in) {
@@ -193,18 +191,15 @@ inline std::string mirrorUrl(const std::string& url, const std::string& mirror) 
 }
 
 // ------------------------------------------------------------- curl 后端 ----
-// 用 fork + execv 调系统 curl，避免 shell 注入；argv 在 fork 前构造好。
-// 父进程轮询 waitpid，这样取消按钮/关窗可以及时把正在跑的 curl 杀掉。
+// 不经过 shell；POSIX 用 fork/exec，Windows 用 CreateProcessW。取消会结束 curl。
 inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
                         std::stop_token stop = {}) {
     const std::string u(url);
     const std::string t = std::to_string(timeout);
-    // 全部参数最多 18 个（含可选的 --noproxy 与 URL），20 留出余量。
-    // inplace_vector 超上限是 UB/抛异常，改参数数量时必须同步改这个 N。
-    std::inplace_vector<std::string, 20> a = {
+    std::vector<std::string> a = {
         "curl", "-fL", "-sS", "--retry", "2", "--retry-delay", "1",
         "--connect-timeout", "10", "--max-time", t,
-        "-A", "mc264-fetch/1.0", "-o", dest.string(),
+        "-A", "mc264-fetch/1.0", "-o", mc264::fsx::toUtf8(dest),
     };
     // 回环地址是离线自测/自建镜像，系统代理会把它转成 502，显式绕过。
     if (u.find("127.0.0.1") != std::string::npos || u.find("localhost") != std::string::npos) {
@@ -213,6 +208,21 @@ inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
     }
     a.push_back(u);
 
+#ifdef _WIN32
+    auto ran = mc264::proc::run(a, std::max(1, timeout) + 15, stop);
+    if (ran.cancelled || stop.stop_requested()) return dlFail(DlErrorKind::Cancelled, "已取消");
+    if (ran.timedOut) return dlFail(DlErrorKind::Timeout, "curl 超时: " + u);
+    if (!ran.error.empty()) return dlFail(DlErrorKind::Io, ran.error);
+    if (ran.exitCode != 0) {
+        std::string detail = ran.output;
+        while (!detail.empty() && (detail.back() == '\r' || detail.back() == '\n')) detail.pop_back();
+        if (detail.size() > 500) detail = detail.substr(detail.size() - 500);
+        return dlFail(DlErrorKind::Network,
+                      "curl 失败 (exit=" + std::to_string(ran.exitCode) + "): " + u +
+                      (detail.empty() ? "" : "\n" + detail), ran.exitCode);
+    }
+    return {};
+#else
     std::vector<char*> av;
     av.reserve(a.size() + 1);
     for (auto& s : a) av.push_back(s.data());
@@ -221,7 +231,6 @@ inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
     const pid_t pid = ::fork();
     if (pid < 0) return dlFail(DlErrorKind::Io, "fork 失败");
     if (pid == 0) {
-        // fork 之后、exec 之前只允许异步信号安全的调用
         ::execvp("curl", av.data());
         ::_exit(127);
     }
@@ -253,7 +262,6 @@ inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
                 if (rr < 0 && errno != EINTR) break;
                 sleepBrief();
             }
-            // SIGTERM 不退出就强杀，避免 worker 卡在取消上。
             const pid_t rr = ::waitpid(pid, &st, WNOHANG);
             if (rr == 0) killAndReap(SIGKILL);
             return dlFail(DlErrorKind::Cancelled, "已取消");
@@ -271,13 +279,14 @@ inline DlResult curlGet(std::string_view url, const fs::path& dest, int timeout,
                       "curl 失败 (exit=" + std::to_string(code) + "): " + u, code);
     }
     return {};
+#endif
 }
 
 // 元数据临时文件：pid + 进程内原子序号 + URL hash。
 // 同一进程多线程抓同一个 URL 时也不会写同一个 .tmp。
 inline fs::path metaTempPath(const fs::path& cacheDir, const std::string& url) {
     static std::atomic<std::uint64_t> seq{0};
-    return cacheDir / ("meta-" + std::to_string(::getpid()) + "-" +
+    return cacheDir / ("meta-" + std::to_string(mc264::fsx::processId()) + "-" +
                        std::to_string(seq.fetch_add(1, std::memory_order_relaxed)) + "-" +
                        std::to_string(std::hash<std::string>{}(url)) + ".tmp");
 }
@@ -343,14 +352,14 @@ using FetchResult = std::expected<FetchOutcome, DlError>;
     auto m = sha1Matches(part, t.sha1);
     if (!m || !*m) {
         fs::remove(part, ec);
-        return dlFail(DlErrorKind::HashMismatch, "SHA1 校验失败: " + t.dest.string());
+        return dlFail(DlErrorKind::HashMismatch, "SHA1 校验失败: " + mc264::fsx::toUtf8(t.dest));
     }
     fs::rename(part, t.dest, ec);
     if (ec) {
         fs::remove(part, ec);
-        return dlFail(DlErrorKind::Io, "重命名失败: " + t.dest.string());
+        return dlFail(DlErrorKind::Io, "重命名失败: " + mc264::fsx::toUtf8(t.dest));
     }
-    ::chmod(t.dest.c_str(), t.mode);
+    mc264::fsx::setMode(t.dest, t.mode);
     return FetchOutcome{false};
 }
 

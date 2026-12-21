@@ -7,6 +7,8 @@ dist/
 
 # 兜底：不在 build/ 里时也会出现的编译中间文件
 *.o
+*.obj
+*.pdb
 *.a
 *.so
 *.dylib

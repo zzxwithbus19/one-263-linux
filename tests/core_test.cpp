@@ -18,9 +18,13 @@ using namespace mc264::core;
 
 // 标准基线自检：用特性宏判断，不写死 __cplusplus 数值（Clang 23 只给 202400L）
 static_assert(__cplusplus > 202302L, "需要 C++26 草案以上");
-#if !defined(__cpp_lib_expected) || !defined(__cpp_lib_print) || \
-    !defined(__cpp_lib_jthread) || !defined(__cpp_lib_inplace_vector)
-#  error "需要 libstdc++ 16（Debian 14 / GCC 16.2+）：<expected>/<print>/<stop_token>/<inplace_vector>"
+#if !defined(__cpp_lib_expected) || !defined(__cpp_lib_print) || !defined(__cpp_lib_jthread)
+#  error "需要支持 <expected>/<print>/<stop_token> 的 C++26 标准库"
+#endif
+
+#ifdef _WIN32
+static int setenv(const char* name, const char* value, int) { return ::_putenv_s(name, value); }
+static int unsetenv(const char* name) { return ::_putenv_s(name, ""); }
 #endif
 
 static int passed = 0;
@@ -36,8 +40,11 @@ static const char* kFakeVersion = R"({
   "javaVersion": {"majorVersion": 25},
   "libraries": [
     {"name": "mock:lib:1.0", "downloads": {"artifact": {"path": "mock/lib/1.0/lib-1.0.jar"}}},
-    {"name": "mock:native:1.0", "rules": [{"action": "allow", "os": {"name": "linux"}}],
-     "downloads": {"classifiers": {"natives-linux": {"path": "mock/native/1.0/native-1.0-natives-linux.jar"}}}},
+    {"name": "mock:native:1.0",
+     "downloads": {"classifiers": {
+       "natives-linux": {"path": "mock/native/1.0/native-1.0-natives-linux.jar"},
+       "natives-windows": {"path": "mock/native/1.0/native-1.0-natives-windows.jar"}
+     }}},
     {"name": "mock:winonly:1.0", "rules": [{"action": "allow", "os": {"name": "windows"}}],
      "downloads": {"artifact": {"path": "mock/win/1.0/win-1.0.jar"}}}
   ],
@@ -49,10 +56,16 @@ int main() {
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root, ec);
+    const fs::path tmp = root / "tmp";
+#ifdef _WIN32
+    const fs::path systemCritical = fs::path(mc264::fsx::env("SystemRoot", "C:\\Windows"));
+#else
+    const fs::path systemCritical = "/etc";
+#endif
 
     // 1) 布局与路径守卫
     Layout l = Layout::detect(root / "mc264-qt", "");
-    check(l.appDir == root, "布局：应用目录 = ELF 所在目录");
+    check(l.appDir == root, "布局：应用目录 = 核心程序所在目录");
     check(l.gameDir == root / "minecraft", "布局：游戏目录在应用目录下");
     check(l.configDir == root / ".mc264", "布局：配置目录为 .mc264");
     std::string err;
@@ -60,6 +73,15 @@ int main() {
     if (!ensured) err = ensured.error();
     check(ensured.has_value(), "目录创建成功且通过路径守卫：" + err);
     check(fs::is_directory(l.versionsDir) && fs::is_directory(l.configDir), "子目录已建立");
+#ifdef _WIN32
+    const fs::path unicodeDir = root / mc264::fsx::fromUtf8("中文 目录");
+    fs::create_directories(unicodeDir, ec);
+    check(fs::is_directory(unicodeDir) && mc264::fsx::toUtf8(unicodeDir.filename()) == "中文 目录",
+          "Windows：UTF-8 路径与宽字符文件系统往返一致");
+    auto unixRule = mc264::parseJson(R"([{"action":"allow","os":{"name":"unix"}}])");
+    check(unixRule && !rulesAllow(&*unixRule, "x86_64"),
+          "Windows：unix 专属规则不会误放行");
+#endif
 
     // 2) 配置往返
     Config c;
@@ -100,11 +122,20 @@ int main() {
     check(vm.ok(), "版本 json 解析：" + vm.error);
     check(vm.mainClass == "net.minecraft.client.main.Main" && vm.assetIndex == "34" && vm.javaMajor == 25,
           "主类 / assetIndex / Java 版本提取正确");
-    check(vm.classpath.size() == 2, "windows-only 库被 rules 过滤，classpath 2 项");
+#ifdef _WIN32
+    check(vm.classpath.size() == 3, "Windows：windows-only 库进入 classpath");
     bool hasWin = false;
-    for (const auto& p : vm.classpath) if (p.find("winonly") != std::string::npos) hasWin = true;
-    check(!hasWin, "classpath 不含 windows 专属库");
-    check(vm.nativeJars.size() == 1, "natives-linux classifier 已选中");
+    for (const auto& p : vm.classpath) if (p.find("win-1.0.jar") != std::string::npos) hasWin = true;
+    check(hasWin, "Windows：classpath 含 windows 专属库");
+    check(vm.nativeJars.size() == 1 && vm.nativeJars[0].string().find("natives-windows") != std::string::npos,
+          "Windows：natives-windows classifier 已选中");
+#else
+    check(vm.classpath.size() == 2, "非 Windows：windows-only 库被 rules 过滤，classpath 2 项");
+    bool hasWin = false;
+    for (const auto& p : vm.classpath) if (p.find("win-1.0.jar") != std::string::npos) hasWin = true;
+    check(!hasWin, "非 Windows：classpath 不含 windows 专属库");
+    check(vm.nativeJars.size() == 1, "当前平台 natives classifier 已选中");
+#endif
 
     // 4) 兼容性查验
     std::vector<JavaInfo> empty;
@@ -118,12 +149,17 @@ int main() {
     check(pathOk, "路径安全项通过");
     check(javaBad, "未提供 Java 时兼容性检查会报缺失");
 
-    // 5) 启动命令拼装（用 /bin/echo 作为假 java，不真正执行）
-    JavaInfo fake; fake.path = "/bin/echo"; fake.major = 25; fake.valid = true; fake.version = "25.0.1";
+    // 5) 启动命令拼装（假 java 仅作为参数，不真正执行）
+#ifdef _WIN32
+    const std::string fakeJava = "C:\\Java\\bin\\java.exe";
+#else
+    const std::string fakeJava = "/bin/echo";
+#endif
+    JavaInfo fake; fake.path = fakeJava; fake.major = 25; fake.valid = true; fake.version = "25.0.1";
     LaunchPlan plan = buildLaunchPlan(l, vc, fake);
     check(plan.ok(), "启动命令生成：" + plan.error);
-    check(plan.argv[0] == "/bin/echo" && plan.classpath.find(':') != std::string::npos,
-          "argv[0] 与冒号分隔 classpath 正确");
+    check(plan.argv[0] == fakeJava && plan.classpath.find(classpathSeparator()) != std::string::npos,
+          "argv[0] 与当前平台 classpath 分隔符正确");
     bool hasXmx = false, hasCp = false, hasLibPath = false, hasUsername = false, hasMain = false;
     for (size_t i = 0; i < plan.argv.size(); ++i) {
         if (plan.argv[i] == "-Xmx4096M") hasXmx = true;
@@ -221,7 +257,7 @@ int main() {
     {
         std::set<fs::path> paths;
         for (int i = 0; i < 1000; ++i)
-            paths.insert(mc264::dl::metaTempPath("/tmp/mc264-cache", "https://example.invalid/x"));
+            paths.insert(mc264::dl::metaTempPath(tmp / "mc264-cache", "https://example.invalid/x"));
         check(paths.size() == 1000, "下载：临时文件名并发唯一");
     }
 
@@ -234,10 +270,10 @@ int main() {
               "已装加载器版本可从版本 json 读取");
     }
     // 装到 /usr/bin 时改用 XDG 数据目录：at() 必须把 root 当作应用目录
-    Layout installed = Layout::at(fs::path("/tmp/xdg-mc264-test"));
-    check(installed.appDir == "/tmp/xdg-mc264-test" &&
-              installed.configFile == "/tmp/xdg-mc264-test/.mc264/config.json" &&
-              installed.gameDir == "/tmp/xdg-mc264-test/minecraft",
+    Layout installed = Layout::at(tmp / "xdg-mc264-test");
+    check(installed.appDir == tmp / "xdg-mc264-test" &&
+              installed.configFile == tmp / "xdg-mc264-test/.mc264/config.json" &&
+              installed.gameDir == tmp / "xdg-mc264-test/minecraft",
           "Layout::at 支持自定义应用目录（安装到只读路径时回落）");
 
     // 7) 显示后端选择（Wayland 优先，缺插件回退 XWayland，全缺则报错）
@@ -278,11 +314,10 @@ Cached:          2097152 kB
     check(old.availableMb == old.freeMb + old.cachedMb,
           "内存：无 MemAvailable 的老内核用 free + cache 估算");
     MemInfo live = readMemInfo();
-#if defined(__APPLE__)
-    // Darwin 走 sysctl + host_statistics64，没有 MemAvailable：check 的是"自洽"
+#if defined(__APPLE__) || defined(_WIN32)
     check(live.totalMb > 0 && live.availableMb > 0 && live.availableMb <= live.totalMb &&
               live.usedMb + live.availableMb == live.totalMb,
-          "内存：本机内存实况可读且口径自洽（Darwin: sysctl + vm_statistics64）");
+          "内存：本机内存实况可读且口径自洽");
 #else
     check(live.totalMb > 0 && live.availableMb > 0 && live.availableMb <= live.totalMb,
           "内存：本机 /proc/meminfo 可读且口径自洽");
@@ -336,7 +371,7 @@ on_surface = "#191c21"
 surface_container_low = "#f2f3fb"
 broken = "not-a-color"
 )";
-        M3Palette pal = parseM3Palette(kPal, "/tmp/palette.toml");
+        M3Palette pal = parseM3Palette(kPal, (tmp / "palette.toml").string());
         check(pal.valid(), "色板：background / on_surface / primary 齐了才算有效");
         check(pal.get("primary") == "#004890", "色板：键值解析");
         check(pal.get("outline", "#000000") == "#000000", "色板：缺字段走回退值");
@@ -348,9 +383,10 @@ broken = "not-a-color"
         check(darkPal.dark(), "色板：深色背景判为暗色");
         check(!parseM3Palette("primary = \"#004890\"\n").valid(), "色板：缺背景/正文时不算有效");
 
-        setenv("MC264_PALETTE", "/tmp/mc264-palette-test.toml", 1);
+        const std::string palettePath = (tmp / "mc264-palette-test.toml").string();
+        setenv("MC264_PALETTE", palettePath.c_str(), 1);
         const auto cands = paletteCandidates();
-        check(!cands.empty() && cands.front() == "/tmp/mc264-palette-test.toml",
+        check(!cands.empty() && cands.front() == fs::path(palettePath),
               "色板：MC264_PALETTE 覆盖默认搜索路径");
         unsetenv("MC264_PALETTE");
 
@@ -364,20 +400,25 @@ broken = "not-a-color"
         check(isNiriSession(), "会话：XDG_CURRENT_DESKTOP=niri → niri");
     }
 
-    // 11) 只读安装（ELF 在 /usr/bin）时的布局：数据根必须当沙箱根
+    // 11) 只读安装与显式目录：数据根可信，系统目录仍硬拒绝
     {
-        Layout data = Layout::at("/tmp/mc264-layout-test");
+        const fs::path dataRoot = tmp / "mc264-layout-test";
+        Layout data = Layout::at(dataRoot);
         check(data.writable().has_value(), "布局：数据根自身可写");
-        Layout same =
-            Layout::at("/tmp/mc264-layout-test", "/tmp/mc264-layout-test/minecraft");
+        Layout same = Layout::at(dataRoot, (dataRoot / "minecraft").string());
         check(same.writable().has_value(), "布局：游戏目录在数据根之下时可写");
-        Layout bad =
-            Layout::detect("/usr/bin/mc264-qt", "/tmp/mc264-layout-test/minecraft");
-        check(!bad.writable().has_value(), "布局：拿 /usr/bin 当沙箱根会被拒（修复前就踩这个坑）");
-        Layout homePick = Layout::at("/tmp/mc264-layout-test", "/home/bus/Games/mc264");
-        check(homePick.writable().has_value(), "布局：用户显式选在 ~ 下的游戏目录允许写入");
-        Layout danger = Layout::at("/tmp/mc264-layout-test", "/etc/mc264");
-        check(!danger.writable().has_value(), "布局：显式选 /etc 仍然拒绝");
+        Layout bad = Layout::detect(systemCritical / "bin/mc264-core", (dataRoot / "minecraft").string());
+        check(!bad.writable().has_value(), "布局：系统程序目录不能作为沙箱根");
+        const fs::path homePickPath =
+#ifdef _WIN32
+            root / "home-pick/Games/mc264";
+#else
+            "/home/bus/Games/mc264";
+#endif
+        Layout homePick = Layout::at(dataRoot, homePickPath.string());
+        check(homePick.writable().has_value(), "布局：用户显式选择的游戏目录允许写入");
+        Layout danger = Layout::at(dataRoot, (systemCritical / "mc264").string());
+        check(!danger.writable().has_value(), "布局：显式选系统目录仍然拒绝");
     }
 
     // 12) 加载器版本（26.3+fabric）要用父版本的 client jar
@@ -395,8 +436,9 @@ broken = "not-a-color"
         check(lvm.ok(), "加载器版本：json 能解析 " + lvm.error);
         bool hasParentJar = false, hasOwnJar = false;
         for (const auto& p : lvm.classpath) {
-            if (p.find("26.3/26.3.jar") != std::string::npos) hasParentJar = true;
-            if (p.find("26.3+fabric/26.3+fabric.jar") != std::string::npos) hasOwnJar = true;
+            const auto generic = fs::path(p).generic_string();
+            if (generic.find("26.3/26.3.jar") != std::string::npos) hasParentJar = true;
+            if (generic.find("26.3+fabric/26.3+fabric.jar") != std::string::npos) hasOwnJar = true;
         }
         check(hasParentJar && !hasOwnJar, "加载器版本：classpath 用父版本 jar，不塞不存在的自身 jar");
 
@@ -456,13 +498,13 @@ broken = "not-a-color"
         auto movedRes = moveToTrash(saves / "My World", trash);
         check(movedRes.has_value(), "回收站：世界移入成功 " + movedRes.error_or(""));
         check(!fs::exists(saves / "My World"), "回收站：原位置已清空");
-        auto items = listTrash(trash);
-        check(items.size() == 1 && items[0].isDir && items[0].name == "My World",
+        auto trashItems = listTrash(trash);
+        check(trashItems.size() == 1 && trashItems[0].isDir && trashItems[0].name == "My World",
               "回收站：能列出目录条目");
-        check(items[0].original == saves / "My World", "回收站：记录了原始路径");
-        check(items[0].size >= 10, "回收站：统计出条目大小");
+        check(trashItems[0].original == saves / "My World", "回收站：记录了原始路径");
+        check(trashItems[0].size >= 10, "回收站：统计出条目大小");
 
-        const auto restored = restoreTrash(items[0]);
+        const auto restored = restoreTrash(trashItems[0]);
         check(restored.has_value(), "回收站：恢复成功 " + restored.error_or(""));
         check(fs::exists(saves / "My World" / "level.dat"), "回收站：文件回到原处");
         check(listTrash(trash).empty(), "回收站：恢复后条目消失");
@@ -495,12 +537,12 @@ broken = "not-a-color"
         std::string e;
         Layout cl = Layout::at(root / "crash", "");
         (void)cl.ensure();
-        const auto vdir = cl.versionDir("26.3");
-        fs::create_directories(vdir / "logs", ec);
-        fs::create_directories(vdir / "crash-reports", ec);
-        { std::ofstream o(vdir / "logs" / "latest.log"); o << "line-a\nline-b\n"; }
-        { std::ofstream o(vdir / "hs_err_pid123.log"); o << "SIGSEGV at foo\n"; }
-        { std::ofstream o(vdir / "crash-reports" / "crash-2026-11-16.txt"); o << "Description: crash\n"; }
+        const auto crashVdir = cl.versionDir("26.3");
+        fs::create_directories(crashVdir / "logs", ec);
+        fs::create_directories(crashVdir / "crash-reports", ec);
+        { std::ofstream o(crashVdir / "logs" / "latest.log"); o << "line-a\nline-b\n"; }
+        { std::ofstream o(crashVdir / "hs_err_pid123.log"); o << "SIGSEGV at foo\n"; }
+        { std::ofstream o(crashVdir / "crash-reports" / "crash-2026-11-16.txt"); o << "Description: crash\n"; }
         const fs::path launchLog = cl.gameDir / "note" / "launch-x.log";
         fs::create_directories(cl.gameDir / "note", ec);
         { std::ofstream o(launchLog); o << "launcher line\n"; }
@@ -536,14 +578,14 @@ broken = "not-a-color"
 
     // 按版本隔离的 JVM / 显示设置
     {
-        Config vc;
+        Config versionCfg;
         VersionOptions opt;
         opt.extraJvmArgs = {"-Dfoo=1", "-XX:+UseG1GC"};
         opt.language = "zh_cn";
         opt.gameDisplay = "wayland";
         opt.appliedLanguage = "zh_cn";
-        vc.versionOptions["26.3+fabric"] = opt;
-        Config back = Config::fromJson(vc.toJson());
+        versionCfg.versionOptions["26.3+fabric"] = opt;
+        Config back = Config::fromJson(versionCfg.toJson());
         const auto it = back.versionOptions.find("26.3+fabric");
         check(it != back.versionOptions.end() && it->second.extraJvmArgs.size() == 2 &&
                   it->second.language == "zh_cn" && it->second.gameDisplay == "wayland" &&
@@ -612,17 +654,17 @@ broken = "not-a-color"
         check(mc264::safe::defaultSandboxRoot() == mc264::safe::normalize(repo),
               "沙箱：仓库根下探测到仓库根（旧锚点 src/build_263.cpp 不存在，永远退化成 cwd）");
 
-        setenv("MC264_SANDBOX_ROOT", "/tmp/mc264-sandbox-env", 1);
-        check(mc264::safe::defaultSandboxRoot() ==
-                  mc264::safe::normalize(fs::path("/tmp/mc264-sandbox-env")),
+        const std::string sandboxEnv = (tmp / "mc264-sandbox-env").string();
+        setenv("MC264_SANDBOX_ROOT", sandboxEnv.c_str(), 1);
+        check(mc264::safe::defaultSandboxRoot() == mc264::safe::normalize(fs::path(sandboxEnv)),
               "沙箱：MC264_SANDBOX_ROOT 优先");
         unsetenv("MC264_SANDBOX_ROOT");
 
         mc264::safe::Policy pol;
         pol.sandboxRoot = repo;
-        auto denied = mc264::safe::checkWrite("/etc/mc264-test.conf", pol);
+        auto denied = mc264::safe::checkWrite(systemCritical / "mc264-test.conf", pol);
         check(!denied && denied.error().find("拒绝写入受保护目录") != std::string::npos,
-              "沙箱：/etc 被拒且消息不变");
+              "沙箱：系统目录被拒且消息不变");
         auto inside = mc264::safe::checkWrite(repo / "minecraft" / "x.txt", pol);
         check(inside && *inside == mc264::safe::normalize(repo / "minecraft" / "x.txt"),
               "沙箱：沙箱内的写入目标放行并规范化");
@@ -727,12 +769,42 @@ broken = "not-a-color"
             }
             const fs::path ex = root / "zip" / "extract";
             check(ar.extractAll(ex).has_value(), "ZIP：extractAll 成功");
-            struct stat st{};
             const fs::path soFile = ex / "natives" / "libtest.so";
+#ifdef _WIN32
+            struct _stat64 st{};
+            check(fs::is_regular_file(soFile) && ::_wstat64(soFile.c_str(), &st) == 0 &&
+                      (st.st_mode & _S_IWRITE) != 0,
+                  "ZIP：Windows 解包后文件存在且可写");
+#else
+            struct stat st{};
             check(fs::is_regular_file(soFile) && ::stat(soFile.c_str(), &st) == 0 &&
                       (st.st_mode & 0777) == 0755,
                   "ZIP：解包后权限位为 0755");
+#endif
         }
+
+#if defined(MC264_WITH_ZLIB) || defined(MC264_WITH_MINIZ)
+        // RFC 1951 raw DEFLATE("abc")，覆盖 Windows 内置 miniz 后端。
+        {
+            const std::string abc = "abc";
+            const std::uint8_t compressed[] = {0x4b, 0x4c, 0x4a, 0x06, 0x00};
+            const auto plain = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(abc.data()), abc.size());
+            const fs::path deflatedPath = root / "zip" / "deflated.zip";
+            mc264::zip::Writer w;
+            check(w.open(deflatedPath).has_value(), "ZIP：DEFLATE 测试包打开");
+            check(w.addEntry("abc.txt", plain, 0644, 8,
+                             std::span<const std::uint8_t>(compressed, sizeof(compressed))).has_value(),
+                  "ZIP：写入 raw DEFLATE 条目");
+            check(w.finish().has_value(), "ZIP：DEFLATE 测试包收尾");
+            mc264::zip::Archive ar;
+            check(ar.openFile(deflatedPath).has_value(), "ZIP：DEFLATE 测试包读取");
+            auto data = ar.entries().empty() ? mc264::Result<std::vector<std::uint8_t>>(mc264::fail("空包"))
+                                              : ar.read(ar.entries().front());
+            check(data && std::string(data->begin(), data->end()) == abc,
+                  "ZIP：miniz/zlib 能还原 raw DEFLATE 内容");
+        }
+#endif
 
         // 损坏的包必须报错而不是崩溃
         { std::ofstream o(root / "zip" / "broken.zip"); o << "not a zip at all"; }
@@ -777,22 +849,23 @@ broken = "not-a-color"
 
     // 20) P6：Config 字段表（往返 / 键顺序 / 非法值回退 / 缺字段默认）
     {
-        Config c;
-        c.version = "26.3"; c.username = "Alex"; c.javaPath = "/usr/bin/java";
-        c.mirror = "bmclapi"; c.arch = "aarch64"; c.gameDir = "/tmp/gd";
-        c.autoMemory = false; c.memoryMb = 8192; c.minMemoryMb = 512; c.jobs = 6;
-        c.fabric = true; c.profile = "quilt"; c.language = "zh_cn"; c.appliedLanguage = "zh_cn";
-        c.gameDisplay = "wayland"; c.themeSource = "noctalia";
-        c.extraJvmArgs = {"-Dfoo=1", "-Db=2"};
-        c.components = {"jar", "assets"};
+        Config allFields;
+        allFields.version = "26.3"; allFields.username = "Alex"; allFields.javaPath = "/usr/bin/java";
+        allFields.mirror = "bmclapi"; allFields.arch = "aarch64"; allFields.gameDir = "/tmp/gd";
+        allFields.autoMemory = false; allFields.memoryMb = 8192; allFields.minMemoryMb = 512; allFields.jobs = 6;
+        allFields.fabric = true; allFields.profile = "quilt"; allFields.language = "zh_cn";
+        allFields.appliedLanguage = "zh_cn";
+        allFields.gameDisplay = "wayland"; allFields.themeSource = "noctalia";
+        allFields.extraJvmArgs = {"-Dfoo=1", "-Db=2"};
+        allFields.components = {"jar", "assets"};
         VersionOptions vo;
         vo.extraJvmArgs = {"-Xmx1G"};
         vo.language = "ja_jp";
         vo.gameDisplay = "x11";
         vo.appliedLanguage = "ja_jp";
-        c.versionOptions["26.3+fabric"] = vo;
+        allFields.versionOptions["26.3+fabric"] = vo;
 
-        const JValue j = c.toJson();
+        const JValue j = allFields.toJson();
         const Config back = Config::fromJson(j);
         check(back.username == "Alex" && back.javaPath == "/usr/bin/java" &&
                   back.mirror == "bmclapi" && back.arch == "aarch64" &&

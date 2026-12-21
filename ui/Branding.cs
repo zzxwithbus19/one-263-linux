@@ -78,6 +78,14 @@ public static class Branding
         if (_loaded) return;
         _loaded = true;
 
+        if (Host.IsWindows)
+        {
+            _hasOs = true;
+            _name = System.Runtime.InteropServices.RuntimeInformation.OSDescription.Replace("Microsoft ", "");
+            _accent = App.Accent;
+            return;
+        }
+
         // macOS 没有 os-release：名字 / 版本查 sw_vers。
         // 系统图标是 .icns（Avalonia 的 Bitmap 读不了），所以直接走首字母标，颜色用系统强调色。
         if (Host.IsMac)

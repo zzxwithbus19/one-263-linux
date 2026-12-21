@@ -95,9 +95,9 @@ def build_world():
         }]}
     }
 
-    # macOS 平台用 Mojang 的真实键名（mac-os / mac-os-arm64），内容跟 linux 共用同一份 mock；
-    # 少了这两个键，核心在 mac 上找不到运行时清单，runtime 阶段会被整个跳过
-    for _k in ("mac-os", "mac-os-arm64"):
+    # macOS / Windows 使用 Mojang 的真实键名，内容与 linux 共用同一份 mock；
+    # 少了这些键，核心在对应平台上会找不到运行时清单。
+    for _k in ("mac-os", "mac-os-arm64", "windows-x64", "windows-arm64", "windows-x86"):
         runtime_all[_k] = runtime_all["linux"]
 
     routes = {
