@@ -82,10 +82,11 @@ public sealed class VersionsPage : UserControl, IRefreshable
     private void UpdateButtons()
     {
         var has = SelectedId.Length > 0 && !_busy;
+        var isPrism = _list.SelectedIndex >= 0 && _list.SelectedIndex < _versions.Count && Store.B(_versions[_list.SelectedIndex], "prism");
         _setCurrent.IsEnabled = has;
-        _verify.IsEnabled = has;
-        _delete.IsEnabled = has;
-        _addLoader.IsEnabled = has && SelectedLoader.Length == 0;
+        _verify.IsEnabled = has && !isPrism;
+        _delete.IsEnabled = has && !isPrism;
+        _addLoader.IsEnabled = has && !isPrism && SelectedLoader.Length == 0;
     }
 
     private void Reload()
@@ -94,11 +95,18 @@ public sealed class VersionsPage : UserControl, IRefreshable
         var rows = _versions.Select(v =>
         {
             var cur = Store.B(v, "current") ? "  ·  当前" : "";
+            if (Store.B(v, "prism"))
+            {
+                var loader = Store.S(v, "loader");
+                var tag = loader.Length > 0 ? $"{loader} {Store.S(v, "loaderVersion")}" : "原版";
+                return $"{Store.S(v, "name")}  [Prism · {tag}]  ·  Java {Store.N(v, "javaMajor"):0}{cur}";
+            }
             return $"{Store.S(v, "id")}{(Store.S(v, "loader").Length > 0 ? "" : "  (原版)")}  ·  Java {Store.N(v, "javaMajor"):0}  ·  {Look.HumanSize(Store.N(v, "size"))}{cur}";
         }).ToList();
         var sel = _versions.FindIndex(v => Store.B(v, "current"));
         _list.SetItems(rows, sel);
-        _summary.Text = $"{_versions.Count} 个本地版本 · 目录 {Store.S(Store.Layout, "versionsDir")}";
+        var prismCount = _versions.Count(v => Store.B(v, "prism"));
+        _summary.Text = $"{_versions.Count} 个本地版本（含 Prism {prismCount} 个） · 目录 {Store.S(Store.Layout, "versionsDir")}";
         UpdateButtons();
     }
 
@@ -130,7 +138,8 @@ public sealed class VersionsPage : UserControl, IRefreshable
         if (id.Length == 0) return;
         try
         {
-            var loader = SelectedLoader;
+            var isPrism = _list.SelectedIndex >= 0 && _list.SelectedIndex < _versions.Count && Store.B(_versions[_list.SelectedIndex], "prism");
+            var loader = isPrism ? "" : SelectedLoader;
             await Store.SetConfigAsync(new JsonObject
             {
                 ["version"] = id,

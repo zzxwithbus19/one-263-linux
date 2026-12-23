@@ -522,8 +522,140 @@ inline Config Config::fromJson(const JValue& j) {
     return c;
 }
 
+// ------------------------------------------------------- PrismLauncher ----
+// Prism 的版本 id 直接用实例文件夹名（如 "26.4.1 Fabric"），游戏目录是该实例的 minecraft/，
+// 这样 mods / saves / config 直接沿用玩家在 Prism 里的内容，不另做版本隔离目录。
+inline std::string prismDataRoot() {
+    std::vector<fs::path> cands;
+    const std::string overrideDir = fsx::env("MC264_PRISM_DIR");
+    if (!overrideDir.empty()) cands.push_back(fsx::fromUtf8(overrideDir));
+    const fs::path home = fsx::fromUtf8(fsx::home());
+#ifdef _WIN32
+    for (const char* key : {"APPDATA", "LOCALAPPDATA"}) {
+        const std::string base = fsx::env(key);
+        if (!base.empty()) cands.push_back(fsx::fromUtf8(base) / "PrismLauncher");
+    }
+#else
+    const std::string xdg = fsx::env("XDG_DATA_HOME");
+    cands.push_back((xdg.empty() ? home / ".local" / "share" : fsx::fromUtf8(xdg)) / "PrismLauncher");
+    cands.push_back(home / ".var" / "app" / "org.prismlauncher.PrismLauncher" / "data" / "PrismLauncher");
+#endif
+    for (const auto& d : cands)
+        if (fsx::isDir(d / "instances")) return fsx::toUtf8(d);
+    return {};
+}
+
+// 只做路径合法性 + 文件存在性检查，不解析 JSON（versionDirName 每次都会调）
+inline fs::path prismInstanceDir(const std::string& id) {
+    if (id.empty() || id == "." || id == ".." ||
+        id.find('/') != std::string::npos || id.find('\\') != std::string::npos) return {};
+    const std::string root = prismDataRoot();
+    if (root.empty()) return {};
+    const fs::path d = fsx::fromUtf8(root) / "instances" / fsx::fromUtf8(id);
+    return fsx::isFile(d / "mmc-pack.json") ? d : fs::path{};
+}
+
+struct PrismInstanceInfo {
+    std::string id, name, mcVersion, loader, loaderVersion, javaPath, assetIndex;
+    fs::path dir, gameDir, librariesDir, assetsDir;
+    int javaMajor = 0;
+};
+
+inline std::optional<PrismInstanceInfo> prismInstance(const std::string& id) {
+    const fs::path dir = prismInstanceDir(id);
+    if (dir.empty()) return std::nullopt;
+    const fs::path root = dir.parent_path().parent_path();
+    auto packRes = fsx::readText(dir / "mmc-pack.json");
+    if (!packRes) return std::nullopt;
+    auto pack = mc264::parseJson(*packRes);
+    if (!pack) return std::nullopt;
+
+    PrismInstanceInfo pi;
+    pi.id = id;
+    pi.name = id;
+    pi.dir = dir;
+    pi.librariesDir = root / "libraries";
+    pi.assetsDir = root / "assets";
+    pi.gameDir = fsx::isDir(dir / "minecraft") || !fsx::isDir(dir / ".minecraft")
+                     ? dir / "minecraft" : dir / ".minecraft";
+
+    if (auto cfgText = fsx::readText(dir / "instance.cfg")) {
+        std::istringstream in(*cfgText);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "name" && !v.empty()) pi.name = v;
+            else if (k == "JavaPath" && !v.empty()) pi.javaPath = v;
+        }
+    }
+
+    const JValue* comps = pack->find("components");
+    if (!comps || !comps->isArray()) return std::nullopt;
+    for (const JValue& c : comps->array()) {
+        const std::string uid = c.find("uid") ? c.find("uid")->str() : "";
+        const std::string ver = c.find("version") ? c.find("version")->str() : "";
+        if (uid == "net.minecraft") pi.mcVersion = ver;
+        else if (uid == "net.fabricmc.fabric-loader") { pi.loader = "fabric"; pi.loaderVersion = ver; }
+        else if (uid == "net.neoforged") { pi.loader = "neoforge"; pi.loaderVersion = ver; }
+        else if (uid == "net.minecraftforge") { pi.loader = "forge"; pi.loaderVersion = ver; }
+        else if (uid == "org.quiltmc.quilt-loader") { pi.loader = "quilt"; pi.loaderVersion = ver; }
+    }
+    if (pi.mcVersion.empty()) return std::nullopt;
+
+    if (auto mt = fsx::readText(root / "meta" / "net.minecraft" / fsx::fromUtf8(pi.mcVersion + ".json"))) {
+        if (auto mj = mc264::parseJson(*mt)) {
+            if (const JValue* cmj = mj->find("compatibleJavaMajors"); cmj && cmj->isArray() && !cmj->array().empty())
+                pi.javaMajor = static_cast<int>(cmj->array()[0].number(0));
+            if (const JValue* ai = mj->find("assetIndex")) {
+                if (ai->isObject()) {
+                    const JValue* aid = ai->find("id");
+                    pi.assetIndex = aid ? aid->str() : "";
+                } else pi.assetIndex = ai->str();
+            }
+        }
+    }
+    return pi;
+}
+
+inline std::vector<PrismInstanceInfo> prismInstances() {
+    std::vector<PrismInstanceInfo> out;
+    const std::string root = prismDataRoot();
+    if (root.empty()) return out;
+    std::error_code ec;
+    for (fs::directory_iterator it(fsx::fromUtf8(root) / "instances", ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory()) continue;
+        if (auto pi = prismInstance(fsx::toUtf8(it->path().filename()))) out.push_back(std::move(*pi));
+    }
+    std::sort(out.begin(), out.end(), [](const PrismInstanceInfo& a, const PrismInstanceInfo& b) { return a.id < b.id; });
+    return out;
+}
+
+// Maven name: group:artifact:version[:classifier] -> 相对 libraries/ 的 jar 路径。
+// Prism 原生库把 natives-<os> 写进了 artifact 段，按 name 拼出的路径与磁盘文件一致。
+inline fs::path mavenLocalRel(const std::string& name, const std::string& artPath = {}) {
+    if (!artPath.empty()) return fsx::fromUtf8(artPath);
+    std::vector<std::string> parts;
+    size_t st = 0;
+    while (true) {
+        const size_t p = name.find(':', st);
+        parts.push_back(name.substr(st, p == std::string::npos ? p : p - st));
+        if (p == std::string::npos) break;
+        st = p + 1;
+    }
+    if (parts.size() < 3 || parts[0].empty() || parts[1].empty() || parts[2].empty()) return {};
+    std::string group = parts[0];
+    std::replace(group.begin(), group.end(), '.', '/');
+    std::string fn = parts[1] + "-" + parts[2];
+    if (parts.size() > 3 && !parts[3].empty()) fn += "-" + parts[3];
+    return fsx::fromUtf8(group + "/" + parts[1] + "/" + parts[2] + "/" + fn + ".jar");
+}
+
 // 版本目录名：装了加载器就是 <版本>+<profile>
 inline std::string versionDirName(const Config& c) {
+    if (!prismInstanceDir(c.version).empty()) return c.version;
     // 下拉框可能直接给出完整目录名（26.3+fabric）；这种情况不要再拼一次后缀
     if (c.version.find('+') != std::string::npos) return c.version;
     if (!c.profile.empty()) return c.version + "+" + c.profile;
@@ -544,6 +676,9 @@ inline std::string effectiveVersionId(const Layout& l, const Config& c) {
 
 // 版本隔离后的 gameDir：每个版本一个目录，存档 / mods / 资源包互不干扰
 inline fs::path isolatedGameDir(const Layout& l, const Config& c) {
+    if (const fs::path pd = prismInstanceDir(c.version); !pd.empty())
+        return fsx::isDir(pd / "minecraft") || !fsx::isDir(pd / ".minecraft")
+                   ? pd / "minecraft" : pd / ".minecraft";
     return l.versionsDir / effectiveVersionId(l, c);
 }
 
@@ -915,6 +1050,29 @@ inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
                 candidates.push_back(it->path());
         }
     }
+    // PrismLauncher 托管的 Java：<数据目录>/java/<运行时>/bin/java
+    std::vector<fs::path> prismJavaRoots;
+    {
+        const fs::path home = fsx::fromUtf8(fsx::home());
+#ifdef _WIN32
+        for (const char* key : {"APPDATA", "LOCALAPPDATA"}) {
+            const std::string base = fsx::env(key);
+            if (!base.empty()) prismJavaRoots.push_back(fsx::fromUtf8(base) / "PrismLauncher" / "java");
+        }
+#else
+        const std::string xdg = fsx::env("XDG_DATA_HOME");
+        prismJavaRoots.push_back((xdg.empty() ? home / ".local" / "share" : fsx::fromUtf8(xdg)) / "PrismLauncher" / "java");
+        prismJavaRoots.push_back(home / ".var" / "app" / "org.prismlauncher.PrismLauncher" / "data" / "PrismLauncher" / "java");
+#endif
+        for (const auto& root : prismJavaRoots) {
+            std::error_code ec;
+            if (!fsx::isDir(root)) continue;
+            for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+                if (it->path().filename() == javaBinaryName() && it->path().parent_path().filename() == "bin")
+                    candidates.push_back(it->path());
+            }
+        }
+    }
     const std::string jh = fsx::env("JAVA_HOME");
     if (!jh.empty()) candidates.push_back(fsx::fromUtf8(jh) / "bin" / javaBinaryName());
     const std::string path = fsx::env("PATH");
@@ -977,6 +1135,10 @@ inline std::vector<JavaInfo> findJava(const Layout& l, const Config& c) {
         const std::string ps = fsx::toUtf8(p);
         if (!c.javaPath.empty() && ps == c.javaPath) ji.source = "配置指定";
         else if (ps.find(fsx::toUtf8(l.runtimeDir)) != std::string::npos) ji.source = "Mojang JRE";
+        else if (std::any_of(prismJavaRoots.begin(), prismJavaRoots.end(), [&](const fs::path& r) {
+                     const std::string rs = fsx::toUtf8(r);
+                     return !rs.empty() && ps.rfind(rs, 0) == 0;
+                 })) ji.source = "PrismLauncher";
         else if (!jh.empty() && ps.rfind(fsx::toUtf8(fsx::fromUtf8(jh)), 0) == 0) ji.source = "JAVA_HOME";
         else ji.source = "系统 PATH / JVM";
         out.push_back(ji);
@@ -1000,6 +1162,10 @@ inline int javaMajorForVersionName(const std::string& v) {
 }
 
 inline int requiredJavaMajor(const Layout& l, const std::string& version) {
+    if (const fs::path pd = prismInstanceDir(version); !pd.empty()) {
+        if (auto pi = prismInstance(version))
+            return pi->javaMajor > 0 ? pi->javaMajor : javaMajorForVersionName(pi->mcVersion);
+    }
     const int guess = javaMajorForVersionName(version);
     auto text = fsx::readText(l.versionJson(version));
     if (!text) return guess;
@@ -1084,16 +1250,201 @@ inline std::string expandLaunchArg(std::string s, const std::map<std::string, st
 }
 
 struct VersionMeta {
-    JValue json;
+    JValue json = JValue::objectV();
     std::string mainClass, assetIndex, id;
     int javaMajor = 0;
     std::vector<std::string> classpath;
     std::vector<fs::path> nativeJars;
     std::string error;
     bool ok() const { return error.empty(); }
+
+    // PrismLauncher 实例专用：共享库/资源目录、组件合并出的参数与待补下载文件
+    bool isPrism = false;
+    fs::path librariesDir, assetsDir;
+    std::vector<std::string> extraJvmArgs;
+    std::vector<std::string> gameArgs;
+    bool useMetaGameArgs = false;
+    std::vector<mc264::dl::Task> missingTasks;
 };
 
+// 按 Prism 组件 model 合并 mmc-pack.json 里各 meta/<uid>/<version>.json（按 order 升序叠加）
+inline VersionMeta loadPrismVersion(const Config& c, const PrismInstanceInfo& pi) {
+    VersionMeta m;
+    m.isPrism = true;
+    m.id = pi.mcVersion;
+    m.javaMajor = pi.javaMajor > 0 ? pi.javaMajor : javaMajorForVersionName(pi.mcVersion);
+    m.assetIndex = pi.assetIndex;
+    m.librariesDir = pi.librariesDir;
+    m.assetsDir = pi.assetsDir;
+
+    struct Comp { int order = 0; size_t index = 0; std::string uid; JValue json; };
+    std::vector<Comp> comps;
+    if (auto packText = fsx::readText(pi.dir / "mmc-pack.json")) {
+        if (auto pack = mc264::parseJson(*packText)) {
+            const JValue* arr = pack->find("components");
+            if (arr && arr->isArray()) {
+                size_t idx = 0;
+                for (const JValue& item : arr->array()) {
+                    const std::string uid = item.find("uid") ? item.find("uid")->str() : "";
+                    const std::string ver = item.find("version") ? item.find("version")->str() : "";
+                    ++idx;
+                    if (uid.empty() || ver.empty()) continue;
+                    const fs::path mp = pi.librariesDir.parent_path() / "meta" / fsx::fromUtf8(uid) / fsx::fromUtf8(ver + ".json");
+                    auto mt = fsx::readText(mp);
+                    if (!mt) { m.error = "缺少 Prism 组件 meta: " + uid + "/" + ver; return m; }
+                    auto mj = mc264::parseJson(*mt);
+                    if (!mj) { m.error = "Prism 组件 meta 解析失败: " + uid + "/" + ver; return m; }
+                    Comp comp;
+                    comp.order = static_cast<int>(mj->find("order") ? mj->find("order")->number(0) : 0);
+                    comp.index = idx;
+                    comp.uid = uid;
+                    comp.json = std::move(*mj);
+                    comps.push_back(std::move(comp));
+                }
+            }
+        }
+    }
+    if (comps.empty()) { m.error = "Prism 实例没有可加载的组件: " + pi.id; return m; }
+    std::stable_sort(comps.begin(), comps.end(), [](const Comp& a, const Comp& b) { return a.order < b.order; });
+
+    std::vector<JValue> libs;
+    std::vector<std::string> libNames;
+    auto upsertLib = [&](const JValue& lib) {
+        const std::string name = lib.find("name") ? lib.find("name")->str() : "";
+        if (name.empty()) return;
+        for (size_t i = 0; i < libNames.size(); ++i)
+            if (libNames[i] == name) { libs[i] = lib; return; }
+        libNames.push_back(name);
+        libs.push_back(lib);
+    };
+    auto removeLib = [&](const JValue& entry) {
+        const std::string name = entry.isString() ? entry.str()
+            : (entry.find("name") ? entry.find("name")->str() : "");
+        std::erase_if(libs, [&](const JValue& lib) {
+            return (lib.find("name") ? lib.find("name")->str() : "") == name;
+        });
+        std::erase(libNames, name);
+    };
+
+    std::string mcArgs;
+    fs::path installerJar;
+    auto addArtifactTask = [&](const JValue& entry, std::vector<mc264::dl::Task>& sink, fs::path* foundPath) {
+        const std::string name = entry.find("name") ? entry.find("name")->str() : "";
+        const JValue* dl = entry.find("downloads");
+        const JValue* art = dl && dl->isObject() ? dl->find("artifact") : nullptr;
+        const JValue* ap = art && art->isObject() ? art->find("path") : nullptr;
+        const fs::path rel = mavenLocalRel(name, ap ? ap->str() : "");
+        if (rel.empty()) return;
+        const fs::path dest = pi.librariesDir / rel;
+        if (foundPath) *foundPath = dest;
+        if (fsx::isFile(dest)) return;
+        std::string url;
+        const JValue* u = art && art->isObject() ? art->find("url") : nullptr;
+        if (u && u->isString()) url = u->str();
+        if (url.empty()) {
+            const JValue* base = entry.find("url");
+            if (base && base->isString()) {
+                url = base->str();
+                if (!url.empty() && url.back() != '/') url += '/';
+                url += fsx::toUtf8(rel);
+            }
+        }
+        if (url.empty()) return;
+        const JValue* s = art && art->isObject() ? art->find("sha1") : nullptr;
+        sink.push_back(mc264::dl::Task{url, dest, s ? s->str() : "", 0644, name});
+    };
+
+    fs::path mainJar;
+    for (const Comp& comp : comps) {
+        const JValue& j = comp.json;
+        for (const char* key : {"libraries", "+libraries"}) {
+            if (const JValue* la = j.find(key); la && la->isArray())
+                for (const JValue& lib : la->array()) upsertLib(lib);
+        }
+        if (const JValue* lm = j.find("-libraries"); lm && lm->isArray())
+            for (const JValue& entry : lm->array()) removeLib(entry);
+        if (const JValue* mc = j.find("mainClass"); mc && mc->isString() && !mc->str().empty())
+            m.mainClass = mc->str();
+        if (const JValue* ai = j.find("assetIndex")) {
+            if (ai->isObject()) {
+                const JValue* aid = ai->find("id");
+                if (aid) m.assetIndex = aid->str();
+            } else if (!ai->str().empty()) m.assetIndex = ai->str();
+        }
+        if (const JValue* ja = j.find("+jvmArgs"); ja && ja->isArray())
+            for (const JValue& a : ja->array()) if (a.isString()) m.extraJvmArgs.push_back(a.str());
+        if (const JValue* ma = j.find("minecraftArguments"); ma && ma->isString() && !ma->str().empty())
+            mcArgs = ma->str();
+        if (const JValue* mj = j.find("mainJar"); mj && mj->isObject()) {
+            addArtifactTask(*mj, m.missingTasks, &mainJar);
+        }
+        if (const JValue* mf = j.find("mavenFiles"); mf && mf->isArray()) {
+            for (const JValue& entry : mf->array()) {
+                const std::string name = entry.find("name") ? entry.find("name")->str() : "";
+                if (name.ends_with(":installer")) {
+                    fs::path tmp;
+                    addArtifactTask(entry, m.missingTasks, &tmp);
+                    if (!tmp.empty()) installerJar = tmp;
+                }
+            }
+        }
+    }
+
+    if (m.assetIndex.empty()) m.assetIndex = pi.assetIndex;
+    if (m.mainClass.empty()) { m.error = "Prism 组件合并后缺少 mainClass: " + pi.id; return m; }
+
+    for (const JValue& lib : libs) {
+        if (!libAllowed(lib, c.arch)) continue;
+        const std::string name = lib.find("name") ? lib.find("name")->str() : "";
+        const fs::path rel = mavenLocalRel(name);
+        if (rel.empty()) continue;
+        const fs::path dest = pi.librariesDir / rel;
+        std::string artifact = name;
+        size_t colon = name.find(':');
+        if (colon != std::string::npos) artifact = name.substr(colon + 1, name.find(':', colon + 1) - colon - 1);
+        const bool isNative = artifact.find("-natives-") != std::string::npos;
+        if (isNative) m.nativeJars.push_back(dest);
+        else m.classpath.push_back(fsx::toUtf8(dest));
+
+        if (!fsx::isFile(dest)) {
+            // 复用上面的 URL 推导补齐缺失库（不进 mainJar 分支重复加）
+            addArtifactTask(lib, m.missingTasks, nullptr);
+        }
+    }
+    if (!mainJar.empty()) m.classpath.push_back(fsx::toUtf8(mainJar));
+
+    if (m.mainClass.find("forgewrapper") != std::string::npos) {
+        m.extraJvmArgs.push_back("-Dforgewrapper.librariesDir=" + fsx::toUtf8(pi.librariesDir));
+        if (!mainJar.empty()) m.extraJvmArgs.push_back("-Dforgewrapper.minecraft=" + fsx::toUtf8(mainJar));
+        if (!installerJar.empty()) m.extraJvmArgs.push_back("-Dforgewrapper.installer=" + fsx::toUtf8(installerJar));
+    }
+
+    // minecraftArguments 先按空白分词再展开占位符，避免路径带空格被拆成多个参数
+    std::istringstream in(mcArgs);
+    std::string tok;
+    while (in >> tok) m.gameArgs.push_back(tok);
+    m.useMetaGameArgs = !m.gameArgs.empty();
+
+    // 按目标路径去重（mainJar / mavenFiles / libraries 可能重复记录同一文件）
+    std::vector<mc264::dl::Task> deduped;
+    std::vector<std::string> seenDest;
+    for (auto& t : m.missingTasks) {
+        const std::string key = fsx::toUtf8(t.dest);
+        if (std::find(seenDest.begin(), seenDest.end(), key) != seenDest.end()) continue;
+        seenDest.push_back(key);
+        deduped.push_back(std::move(t));
+    }
+    m.missingTasks = std::move(deduped);
+    return m;
+}
+
 inline VersionMeta loadVersion(const Layout& l, const Config& c) {
+    if (const fs::path pd = prismInstanceDir(c.version); !pd.empty()) {
+        if (auto pi = prismInstance(c.version)) return loadPrismVersion(c, *pi);
+        VersionMeta err;
+        err.error = "无法读取 Prism 实例配置: " + c.version;
+        return err;
+    }
     VersionMeta m;
     const std::string vid = effectiveVersionId(l, c);
     fs::path vj = l.versionJson(vid);
@@ -1785,6 +2136,14 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     if (!java.valid) { p.error = "没有可用的 Java 运行时"; return p; }
     VersionMeta vm = loadVersion(l, c);
     if (!vm.ok()) { p.error = vm.error; return p; }
+    if (!vm.missingTasks.empty()) {
+        const auto out = mc264::dl::runTasks(vm.missingTasks, c.mirror, 8, 300, true);
+        if (out.failed > 0) {
+            p.error = "Prism 缺失依赖下载失败 " + std::to_string(out.failed) + " 项: " +
+                      (out.failures.empty() ? std::string{} : out.failures.front());
+            return p;
+        }
+    }
     if (auto r = l.ensure(); !r) { p.error = "无法创建运行目录: " + r.error(); return p; }
     fs::path natives = l.nativesDir / effectiveVersionId(l, c);
     if (auto r = extractNatives(vm.nativeJars, natives); !r) { p.error = r.error(); return p; }
@@ -1811,17 +2170,21 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         p.argv.push_back(c.xmxString());
     }
     for (const auto& a : c.extraJvmArgs) p.argv.push_back(a);
+    for (const auto& a : vm.extraJvmArgs) p.argv.push_back(a);
 
+    const fs::path libDir = vm.librariesDir.empty() ? l.librariesDir : vm.librariesDir;
+    const fs::path assetDir = vm.assetsDir.empty() ? l.assetsDir : vm.assetsDir;
     // Forge / NeoForge 的 version json 自带 arguments.jvm / game（占位符按官方约定展开）
     const std::map<std::string, std::string> vars = {
         {"classpath", p.classpath},
         {"classpath_separator", std::string(1, classpathSeparator())},
-        {"library_directory", fsx::toUtf8(l.librariesDir)},
+        {"library_directory", fsx::toUtf8(libDir)},
         {"version_name", vm.id},
         {"game_directory", fsx::toUtf8(isolated)},
-        {"assets_root", fsx::toUtf8(l.assetsDir)},
+        {"assets_root", fsx::toUtf8(assetDir)},
         {"assets_index_name", vm.assetIndex},
         {"auth_player_name", c.username.empty() ? "Player" : c.username},
+        {"auth_uuid", "00000000-0000-0000-0000-000000000000"},
         {"auth_access_token", "0"},
         {"auth_session", "0"},
         {"user_type", "legacy"},
@@ -1829,7 +2192,7 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
         {"launcher_name", "mc264"},
         {"launcher_version", "26.3"},
         {"user_properties", "{}"},
-        {"game_assets", fsx::toUtf8(l.assetsDir / "virtual" / "legacy")},
+        {"game_assets", fsx::toUtf8(assetDir / "virtual" / "legacy")},
         {"resolution_width", "854"},
         {"resolution_height", "480"},
     };
@@ -1844,11 +2207,15 @@ inline LaunchPlan buildLaunchPlan(const Layout& l, const Config& c, const JavaIn
     p.argv.push_back("-cp");
     p.argv.push_back(p.classpath);
     p.argv.push_back(vm.mainClass);
+    if (vm.useMetaGameArgs) {
+        for (const auto& a : vm.gameArgs) p.argv.push_back(expandLaunchArg(a, vars));
+        return p;
+    }
     p.argv.insert(p.argv.end(), {
         "--username", c.username.empty() ? "Player" : c.username,
         "--version", vm.id,
         "--gameDir", fsx::toUtf8(isolated),
-        "--assetsDir", fsx::toUtf8(l.assetsDir),
+        "--assetsDir", fsx::toUtf8(assetDir),
         "--assetIndex", vm.assetIndex,
         "--language", c.language.empty() ? detectSystemLanguage() : c.language,
         "--accessToken", "0",
@@ -1951,6 +2318,9 @@ struct DownloadResult {
 }
 
 inline std::string baseGameVersion(std::string v) {
+    if (!prismInstanceDir(v).empty()) {
+        if (auto pi = prismInstance(v)) return pi->mcVersion;
+    }
     if (const auto plus = v.find('+'); plus != std::string::npos) v.resize(plus);
     return v;
 }

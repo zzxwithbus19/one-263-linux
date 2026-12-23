@@ -35,12 +35,44 @@ public static class Branding
         if (!_hasOs)
             return Fallback(size);
 
-        // macOS 不显示品牌位；万一被调用，也只给名称文本、不画图标
-        if (Host.IsMac)
+        // Windows 只显示版本文字（不要首字母方块）；macOS 万一被调用也只给文本
+        if (Host.IsWindows || Host.IsMac)
             return Look.Text(_name, 16, bold: true);
 
         Control mark = _icon is not null ? Icon(_icon, size) : InitialMark(size);
         return Look.H(10, mark, Look.Text(_name, 16, bold: true));
+    }
+
+    // Windows 11 的内核版本仍是 10.0（OSDescription 会显示成 "Windows 10.0.26300"），
+    // 改用注册表 DisplayVersion + build 号拼成 "Windows 11 26H2"。
+    private static string WindowsName()
+    {
+        const string key = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        try
+        {
+            var buildText = Microsoft.Win32.Registry.GetValue($@"HKEY_LOCAL_MACHINE\{key}", "CurrentBuild", null)?.ToString();
+            if (!int.TryParse(buildText, out var build))
+                build = Environment.OSVersion.Version.Build;
+            var product = build >= 22000 ? "Windows 11" : "Windows 10";
+            var display = Microsoft.Win32.Registry.GetValue($@"HKEY_LOCAL_MACHINE\{key}", "DisplayVersion", null)?.ToString();
+            if (string.IsNullOrWhiteSpace(display) && build >= 22000)
+            {
+                display = build switch
+                {
+                    >= 26300 => "26H2",
+                    >= 26200 => "25H2",
+                    >= 26100 => "24H2",
+                    >= 22631 => "23H2",
+                    >= 22621 => "22H2",
+                    _ => "21H2",
+                };
+            }
+            return string.IsNullOrWhiteSpace(display) ? product : $"{product} {display}";
+        }
+        catch
+        {
+            return System.Runtime.InteropServices.RuntimeInformation.OSDescription.Replace("Microsoft ", "");
+        }
     }
 
     private static Control Icon(Bitmap icon, double size) => new Image
@@ -81,7 +113,7 @@ public static class Branding
         if (Host.IsWindows)
         {
             _hasOs = true;
-            _name = System.Runtime.InteropServices.RuntimeInformation.OSDescription.Replace("Microsoft ", "");
+            _name = WindowsName();
             _accent = App.Accent;
             return;
         }

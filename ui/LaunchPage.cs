@@ -73,7 +73,7 @@ public sealed class LaunchPage : UserControl, IRefreshable
 
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,400"),
+            ColumnDefinitions = new ColumnDefinitions("520,*"),
             ColumnSpacing = 16,
         };
         grid.Children.Add(left);

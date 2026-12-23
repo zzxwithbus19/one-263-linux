@@ -260,6 +260,20 @@ static JValue localVersions(const Ctx& c) {
         v.set("current", boolean(id == current));
         arr.push(std::move(v));
     }
+    for (const auto& pi : core::prismInstances()) {
+        JValue v = obj();
+        v.set("id", str(pi.id));
+        v.set("name", str(pi.name));
+        v.set("prism", boolean(true));
+        v.set("base", str(pi.mcVersion));
+        v.set("loader", str(pi.loader));
+        v.set("loaderVersion", str(pi.loaderVersion));
+        v.set("javaMajor", num(core::requiredJavaMajor(c.layout, pi.id)));
+        v.set("jar", boolean(true));
+        v.set("size", num(static_cast<double>(mc264::fsx::dirSize(pi.dir))));
+        v.set("current", boolean(pi.id == current));
+        arr.push(std::move(v));
+    }
     return arr;
 }
 
@@ -473,7 +487,7 @@ static int cmdPrepareLaunch(Ctx& c, const Args& a) {
     const std::string wantLang = core::effectiveGameLanguage(run);
     if (wantLang != run.appliedLanguage) {
         const auto langRes = core::applyGameLanguage(
-            c.layout.versionsDir / core::effectiveVersionId(c.layout, c.cfg), wantLang);
+            core::isolatedGameDir(c.layout, run), wantLang);
         if (langRes) {
             vopt.appliedLanguage = wantLang;
             c.cfg.versionOptions[optId] = vopt;
@@ -686,6 +700,7 @@ static int cmdDeleteVersion(Ctx& c, const Args& a) {
 
 // --------------------------------------------------------------- Modrinth ----
 static std::string modLoader(const Ctx& c) {
+    if (auto pi = core::prismInstance(c.cfg.version); pi && !pi->loader.empty()) return pi->loader;
     if (!c.cfg.profile.empty()) return c.cfg.profile;
     return "fabric";
 }
